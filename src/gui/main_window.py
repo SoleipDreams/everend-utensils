@@ -3,9 +3,10 @@
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QAction, QIcon, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QStyle,
     QSizePolicy,
     QStackedWidget,
     QStatusBar,
@@ -68,6 +70,7 @@ class MainWindow(QMainWindow):
     def init_ui(self) -> None:
         self.setWindowTitle("Everend Utensils")
         self.setMinimumSize(960, 680)
+        self._set_app_icon()
 
         self.create_menu_bar()
         central = QWidget()
@@ -78,18 +81,40 @@ class MainWindow(QMainWindow):
 
         header = QFrame()
         header.setObjectName("appHeader")
-        header_layout = QVBoxLayout(header)
+        header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(0, 0, 0, 4)
+        header_layout.setSpacing(12)
+
+        logo_label = QLabel()
+        logo_label.setObjectName("appLogo")
+        logo_label.setFixedSize(48, 48)
+        logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo_path = Path(__file__).resolve().parents[2] / "assets" / "brand" / "everend-utensils-logo.png"
+        if logo_path.exists():
+            pixmap = QPixmap(str(logo_path)).scaled(
+                48,
+                48,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            logo_label.setPixmap(pixmap)
+        logo_label.setAccessibleName("Logo de Everend Utensils")
+
+        header_text = QVBoxLayout()
+        header_text.setContentsMargins(0, 0, 0, 0)
+        header_text.setSpacing(2)
         self.title_label = QLabel("Everend Utensils")
         self.title_label.setObjectName("appTitle")
         self.subtitle_label = QLabel("Procesa documentos, imágenes y audio desde un solo lugar")
         self.subtitle_label.setObjectName("appSubtitle")
         self.step_label = QLabel("Paso 1 de 4 · Agrega tus archivos")
         self.step_label.setObjectName("stepLabel")
-        header_layout.addWidget(self.title_label)
-        header_layout.addWidget(self.subtitle_label)
-        header_layout.addSpacing(6)
-        header_layout.addWidget(self.step_label)
+        header_text.addWidget(self.title_label)
+        header_text.addWidget(self.subtitle_label)
+        header_text.addSpacing(4)
+        header_text.addWidget(self.step_label)
+        header_layout.addWidget(logo_label)
+        header_layout.addLayout(header_text, 1)
         root.addWidget(header)
 
         self.pages = QStackedWidget()
@@ -122,6 +147,8 @@ class MainWindow(QMainWindow):
 
         self.open_files_button = QPushButton("Abrir archivos")
         self.open_files_button.setObjectName("primaryButton")
+        self.open_files_button.setIcon(self._standard_icon(QStyle.StandardPixmap.SP_DialogOpenButton))
+        self.open_files_button.setIconSize(QSize(18, 18))
         self.open_files_button.setMinimumHeight(48)
         self.open_files_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.open_files_button.setAccessibleName("Abrir archivos")
@@ -141,6 +168,8 @@ class MainWindow(QMainWindow):
 
         self.continue_button = QPushButton("Continuar con estos archivos")
         self.continue_button.setObjectName("primaryButton")
+        self.continue_button.setIcon(self._standard_icon(QStyle.StandardPixmap.SP_ArrowForward))
+        self.continue_button.setIconSize(QSize(18, 18))
         self.continue_button.setEnabled(False)
         self.continue_button.setAccessibleName("Continuar con estos archivos")
         button_row = QHBoxLayout()
@@ -162,6 +191,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.operation_selector, 1)
 
         self.operation_back_button = QPushButton("Volver a archivos")
+        self.operation_back_button.setIcon(self._standard_icon(QStyle.StandardPixmap.SP_ArrowBack))
+        self.operation_back_button.setIconSize(QSize(16, 16))
         self.operation_back_button.setAccessibleName("Volver a archivos")
         nav = QHBoxLayout()
         nav.addWidget(self.operation_back_button)
@@ -192,6 +223,8 @@ class MainWindow(QMainWindow):
         self.processing_detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.processing_detail)
         self.cancel_button = QPushButton("Cancelar operación")
+        self.cancel_button.setIcon(self._standard_icon(QStyle.StandardPixmap.SP_MediaStop))
+        self.cancel_button.setIconSize(QSize(18, 18))
         self.cancel_button.setAccessibleName("Cancelar operación")
         cancel_row = QHBoxLayout()
         cancel_row.addStretch()
@@ -213,6 +246,8 @@ class MainWindow(QMainWindow):
 
         self.new_operation_button = QPushButton("Procesar otros archivos")
         self.new_operation_button.setObjectName("primaryButton")
+        self.new_operation_button.setIcon(self._standard_icon(QStyle.StandardPixmap.SP_BrowserReload))
+        self.new_operation_button.setIconSize(QSize(18, 18))
         self.new_operation_button.setAccessibleName("Procesar otros archivos")
         nav = QHBoxLayout()
         nav.addStretch()
@@ -242,6 +277,17 @@ class MainWindow(QMainWindow):
         about_action = QAction("Acerca de", self)
         about_action.triggered.connect(self.show_about)
         help_menu.addAction(about_action)
+
+    @staticmethod
+    def _standard_icon(pixmap: QStyle.StandardPixmap) -> QIcon:
+        """Obtiene iconos nativos consistentes con el sistema operativo."""
+        return QApplication.style().standardIcon(pixmap)
+
+    def _set_app_icon(self) -> None:
+        """Usa el icono de marca en la ventana y la barra de tareas."""
+        icon_path = Path(__file__).resolve().parents[2] / "resources" / "branding" / "everend-utensils.ico"
+        if icon_path.exists():
+            self.setWindowIcon(QIcon(str(icon_path)))
 
     def connect_signals(self) -> None:
         self.open_files_button.clicked.connect(self.open_files_dialog)

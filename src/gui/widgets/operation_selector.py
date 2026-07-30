@@ -3,8 +3,16 @@
 from collections import defaultdict
 from typing import Iterable
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QGroupBox, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtCore import QSize, Signal
+from PySide6.QtWidgets import (
+    QApplication,
+    QGroupBox,
+    QPushButton,
+    QScrollArea,
+    QStyle,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ...core.models import OperationDefinition
 
@@ -41,12 +49,21 @@ class OperationSelector(QWidget):
             self._layout.addStretch()
             return
 
+        category_icons = {
+            "PDF": QStyle.StandardPixmap.SP_FileIcon,
+            "Imágenes": QStyle.StandardPixmap.SP_DesktopIcon,
+            "Conversión": QStyle.StandardPixmap.SP_BrowserReload,
+            "Audio": QStyle.StandardPixmap.SP_MediaVolume,
+        }
         for category, definitions in grouped.items():
             group = QGroupBox(category)
             group_layout = QVBoxLayout(group)
             for definition in definitions:
                 button = QPushButton(f"{definition.label}\n{definition.description}")
                 button.setObjectName("operationButton")
+                icon_type = category_icons.get(category, QStyle.StandardPixmap.SP_CommandLink)
+                button.setIcon(QApplication.style().standardIcon(icon_type))
+                button.setIconSize(QSize(18, 18))
                 button.setMinimumHeight(56)
                 button.setToolTip(definition.description)
                 button.setAccessibleName(definition.label)

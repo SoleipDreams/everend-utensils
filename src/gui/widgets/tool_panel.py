@@ -1,10 +1,22 @@
 """
 Panel de herramientas con pestañas para operaciones PDF, Imágenes y Conversiones.
 """
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QTabWidget, 
-                               QPushButton, QLabel, QSpinBox, QLineEdit, 
-                               QComboBox, QGroupBox, QGridLayout)
-from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSpinBox,
+    QStyle,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+from PySide6.QtCore import QSize, Signal
 from ...processors.image_processor import ImageProcessor
 
 
@@ -26,22 +38,39 @@ class ToolPanel(QWidget):
         
         # Pestañas
         self.tabs = QTabWidget()
+        self.tabs.setIconSize(QSize(16, 16))
         
         # Pestaña PDF
         self.pdf_tab = self.create_pdf_tab()
-        self.tabs.addTab(self.pdf_tab, "📄 PDF")
+        self.tabs.addTab(
+            self.pdf_tab,
+            QApplication.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon),
+            "PDF",
+        )
         
         # Pestaña Imágenes
         self.image_tab = self.create_image_tab()
-        self.tabs.addTab(self.image_tab, "🖼️ Imágenes")
+        self.tabs.addTab(
+            self.image_tab,
+            QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DesktopIcon),
+            "Imágenes",
+        )
         
         # Pestaña Conversión
         self.conversion_tab = self.create_conversion_tab()
-        self.tabs.addTab(self.conversion_tab, "🔄 Conversión")
+        self.tabs.addTab(
+            self.conversion_tab,
+            QApplication.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload),
+            "Conversión",
+        )
         
         # Pestaña Audio
         self.audio_tab = self.create_audio_tab()
-        self.tabs.addTab(self.audio_tab, "🎤 Audio")
+        self.tabs.addTab(
+            self.audio_tab,
+            QApplication.style().standardIcon(QStyle.StandardPixmap.SP_MediaVolume),
+            "Audio",
+        )
         
         layout.addWidget(self.tabs)
         self.setLayout(layout)
@@ -297,8 +326,8 @@ class ToolPanel(QWidget):
         transcribe_layout = QVBoxLayout()
         
         # Información sobre Whisper
-        info_label = QLabel("🤖 Utiliza OpenAI Whisper para transcribir audio")
-        info_label.setStyleSheet("color: #666; font-style: italic;")
+        info_label = QLabel("Utiliza OpenAI Whisper para transcribir audio")
+        info_label.setObjectName("infoLabel")
         transcribe_layout.addWidget(info_label)
         
         # Selector de idioma
@@ -311,25 +340,16 @@ class ToolPanel(QWidget):
         transcribe_layout.addLayout(lang_layout)
         
         # Botón de transcripción
-        self.transcribe_btn = QPushButton("🎙️ Transcribir a Texto")
+        self.transcribe_btn = QPushButton("Transcribir a Texto")
+        self.transcribe_btn.setObjectName("primaryButton")
+        self.transcribe_btn.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+        self.transcribe_btn.setIconSize(QSize(18, 18))
         self.transcribe_btn.clicked.connect(self.request_transcribe)
-        self.transcribe_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #4CAF50;
-                color: white;
-                padding: 10px;
-                font-weight: bold;
-                border-radius: 5px;
-            }
-            QPushButton:hover {
-                background-color: #45a049;
-            }
-        """)
         transcribe_layout.addWidget(self.transcribe_btn)
         
         # Nota sobre FFmpeg
-        note_label = QLabel("⚠️ Nota: Requiere FFmpeg instalado en el sistema")
-        note_label.setStyleSheet("color: #ff9800; font-size: 11px;")
+        note_label = QLabel("Nota: requiere FFmpeg instalado en el sistema")
+        note_label.setObjectName("warningLabel")
         transcribe_layout.addWidget(note_label)
         
         transcribe_group.setLayout(transcribe_layout)

@@ -1,9 +1,18 @@
 """
 Widget para gestionar y visualizar archivos de salida.
 """
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QListWidget, 
-                               QPushButton, QLabel, QListWidgetItem)
-from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QStyle,
+    QVBoxLayout,
+    QWidget,
+)
+from PySide6.QtCore import QSize, Signal
 from PySide6.QtGui import QColor
 from pathlib import Path
 import subprocess
@@ -29,35 +38,31 @@ class OutputManager(QWidget):
         
         # Título
         title_label = QLabel("Resultados")
-        title_label.setStyleSheet("font-size: 14px; font-weight: bold; padding: 5px;")
+        title_label.setObjectName("sectionLabel")
         
         # Lista de archivos procesados
         self.file_list = QListWidget()
+        self.file_list.setIconSize(QSize(16, 16))
         self.file_list.setMinimumHeight(200)
         
         # Botones
         btn_layout = QHBoxLayout()
         
         self.open_folder_btn = QPushButton("Abrir carpeta")
+        self.open_folder_btn.setObjectName("primaryButton")
+        self.open_folder_btn.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
+        self.open_folder_btn.setIconSize(QSize(18, 18))
         self.open_folder_btn.clicked.connect(self.open_output_folder)
-        self.open_folder_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #4CAF50;
-                color: white;
-                padding: 8px 16px;
-                border-radius: 4px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #45a049;
-            }
-        """)
         
         self.open_file_btn = QPushButton("Abrir seleccionado")
+        self.open_file_btn.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon))
+        self.open_file_btn.setIconSize(QSize(16, 16))
         self.open_file_btn.clicked.connect(self.open_selected_file)
         self.open_file_btn.setEnabled(False)
 
         self.clear_btn = QPushButton("Limpiar historial")
+        self.clear_btn.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_TrashIcon))
+        self.clear_btn.setIconSize(QSize(16, 16))
         self.clear_btn.clicked.connect(self.clear_list)
         self.clear_btn.setEnabled(False)
         
@@ -68,7 +73,7 @@ class OutputManager(QWidget):
         
         # Estadísticas
         self.stats_label = QLabel("Total de archivos: 0")
-        self.stats_label.setStyleSheet("color: #666666; padding: 5px;")
+        self.stats_label.setObjectName("mutedLabel")
         
         # Añadir al layout
         layout.addWidget(title_label)
@@ -98,14 +103,14 @@ class OutputManager(QWidget):
         
         # Aplicar color según estado
         if status == "success":
-            item.setForeground(QColor("#4CAF50"))
-            item.setText(f"✅ {text}")
+            item.setForeground(QColor("#187A66"))
+            item.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DialogOkButton))
         elif status == "error":
-            item.setForeground(QColor("#F44336"))
-            item.setText(f"❌ {text}")
+            item.setForeground(QColor("#B42318"))
+            item.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DialogCancelButton))
         elif status == "warning":
-            item.setForeground(QColor("#FF9800"))
-            item.setText(f"⚠️  {text}")
+            item.setForeground(QColor("#8A5A00"))
+            item.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning))
         
         item.setData(256, str(file_path))
         self.file_list.addItem(item)

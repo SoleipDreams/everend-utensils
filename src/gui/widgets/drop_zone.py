@@ -46,17 +46,8 @@ class FileDropZone(QWidget):
         
         # Etiqueta de instrucciones
         self.drop_label = QLabel("Arrastra archivos aquí\n\no pulsa «Abrir archivos» para comenzar")
+        self.drop_label.setObjectName("dropLabel")
         self.drop_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.drop_label.setStyleSheet("""
-            QLabel {
-                border: 3px dashed #cccccc;
-                border-radius: 10px;
-                padding: 40px;
-                background-color: #f9f9f9;
-                color: #666666;
-                font-size: 14px;
-            }
-        """)
         self.drop_label.setMinimumHeight(190)
         
         # Lista de archivos cargados
@@ -87,29 +78,18 @@ class FileDropZone(QWidget):
         """Maneja el evento de arrastrar archivos sobre el widget."""
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
-            self.drop_label.setStyleSheet("""
-                QLabel {
-                    border: 3px dashed #4CAF50;
-                    border-radius: 10px;
-                    padding: 40px;
-                    background-color: #e8f5e9;
-                    color: #4CAF50;
-                    font-size: 14px;
-                }
-            """)
+            self._set_drag_active(True)
     
     def dragLeaveEvent(self, event):
         """Maneja el evento de salir del área de drop."""
-        self.drop_label.setStyleSheet("""
-            QLabel {
-                border: 3px dashed #cccccc;
-                border-radius: 10px;
-                padding: 40px;
-                background-color: #f9f9f9;
-                color: #666666;
-                font-size: 14px;
-            }
-        """)
+        self._set_drag_active(False)
+
+    def _set_drag_active(self, active: bool) -> None:
+        """Actualiza el estado visual usando la paleta global de la aplicación."""
+        self.drop_label.setProperty("dragActive", active)
+        self.drop_label.style().unpolish(self.drop_label)
+        self.drop_label.style().polish(self.drop_label)
+        self.drop_label.update()
     
     def dropEvent(self, event: QDropEvent):
         """Maneja el evento de soltar archivos."""

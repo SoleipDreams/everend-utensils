@@ -2,10 +2,12 @@
 
 from typing import Any, Dict, Optional
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSize, Signal
+from PySide6.QtWidgets import QApplication, QStyle
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
+    QHBoxLayout,
     QGroupBox,
     QLabel,
     QLineEdit,
@@ -36,7 +38,12 @@ class OperationConfigWidget(QWidget):
         self.form_group = QGroupBox("Opciones")
         self.form_group.setLayout(self.form_layout)
         self.run_button = QPushButton("Ejecutar operación")
+        self.run_button.setObjectName("primaryButton")
+        self.run_button.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+        self.run_button.setIconSize(QSize(18, 18))
         self.back_button = QPushButton("Volver a herramientas")
+        self.back_button.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_ArrowBack))
+        self.back_button.setIconSize(QSize(16, 16))
         self.run_button.clicked.connect(self._submit)
         self.back_button.clicked.connect(self.back_requested)
         self.run_button.setAccessibleName("Ejecutar operación")
@@ -47,8 +54,11 @@ class OperationConfigWidget(QWidget):
         layout.addWidget(self.description)
         layout.addWidget(self.form_group)
         layout.addStretch()
-        layout.addWidget(self.run_button)
-        layout.addWidget(self.back_button)
+        navigation = QHBoxLayout()
+        navigation.addWidget(self.back_button)
+        navigation.addStretch()
+        navigation.addWidget(self.run_button)
+        layout.addLayout(navigation)
 
     def set_definition(self, definition: OperationDefinition) -> None:
         self.definition = definition
