@@ -1,0 +1,116 @@
+"""
+Gestión de configuración y preferencias de usuario.
+"""
+from PySide6.QtCore import QSettings
+from pathlib import Path
+from typing import Optional
+import os
+import platform
+
+
+class Config:
+    """Gestiona la configuración de la aplicación."""
+    
+    def __init__(self):
+        """Inicializa el gestor de configuración."""
+        self.settings = QSettings("SoleipDreams", "EverendUtensils")
+        self._default_output = str(self._get_default_output_folder())
+        self._default_quality = 85
+        self._default_whisper_model = "base"
+        self._default_whisper_language = "es"
+    
+    def get_output_folder(self) -> str:
+        """Obtiene la carpeta de salida configurada."""
+        return self.settings.value("output_folder", self._default_output)
+    
+    def set_output_folder(self, folder: str):
+        """Establece la carpeta de salida."""
+        self.settings.setValue("output_folder", folder)
+
+    @staticmethod
+    def _get_default_output_folder() -> Path:
+        """Devuelve una ruta escribible por el usuario en cada sistema."""
+        home = Path.home()
+        if platform.system() == "Windows":
+            documents = Path(os.environ.get("USERPROFILE", home)) / "Documents"
+        elif platform.system() == "Darwin":
+            documents = home / "Documents"
+        else:
+            documents = home / "Documents"
+        return documents / "Everend Utensils" / "Output"
+
+    @staticmethod
+    def get_cache_folder() -> Path:
+        """Devuelve una carpeta local para modelos y archivos temporales."""
+        if platform.system() == "Windows":
+            root = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        elif platform.system() == "Darwin":
+            root = Path.home() / "Library" / "Caches"
+        else:
+            root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+        folder = root / "Everend Utensils"
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+    
+    def get_last_input_folder(self) -> Optional[str]:
+        """Obtiene la última carpeta de entrada utilizada."""
+        return self.settings.value("last_input_folder", None)
+    
+    def set_last_input_folder(self, folder: str):
+        """Establece la última carpeta de entrada utilizada."""
+        self.settings.setValue("last_input_folder", folder)
+    
+    def get_default_quality(self) -> int:
+        """Obtiene la calidad por defecto para compresión (1-100)."""
+        return int(self.settings.value("default_quality", self._default_quality))
+    
+    def set_default_quality(self, quality: int):
+        """Establece la calidad por defecto."""
+        if 1 <= quality <= 100:
+            self.settings.setValue("default_quality", quality)
+    
+    def get_default_dpi(self) -> int:
+        """Obtiene el DPI por defecto para conversión PDF a imagen."""
+        return int(self.settings.value("default_dpi", 200))
+    
+    def set_default_dpi(self, dpi: int):
+        """Establece el DPI por defecto."""
+        self.settings.setValue("default_dpi", dpi)
+    
+    def get_window_geometry(self) -> Optional[bytes]:
+        """Obtiene la geometría de la ventana guardada."""
+        return self.settings.value("window_geometry", None)
+    
+    def set_window_geometry(self, geometry: bytes):
+        """Guarda la geometría de la ventana."""
+        self.settings.setValue("window_geometry", geometry)
+    
+    def get_theme(self) -> str:
+        """Obtiene el tema de la interfaz."""
+        return self.settings.value("theme", "light")
+    
+    def set_theme(self, theme: str):
+        """Establece el tema de la interfaz."""
+        self.settings.setValue("theme", theme)
+    
+    def get_whisper_model(self) -> str:
+        """Obtiene el modelo de Whisper a utilizar."""
+        return self.settings.value("whisper_model", self._default_whisper_model)
+    
+    def set_whisper_model(self, model: str):
+        """Establece el modelo de Whisper (tiny, base, small, medium, large)."""
+        valid_models = ["tiny", "base", "small", "medium", "large"]
+        if model in valid_models:
+            self.settings.setValue("whisper_model", model)
+    
+    def get_whisper_language(self) -> str:
+        """Obtiene el idioma por defecto para transcripción."""
+        return self.settings.value("whisper_language", self._default_whisper_language)
+    
+    def set_whisper_language(self, language: str):
+        """Establece el idioma por defecto para transcripción."""
+        self.settings.setValue("whisper_language", language)
+    
+    def reset_to_defaults(self):
+        """Restaura configuración a valores por defecto."""
+        self.settings.clear()

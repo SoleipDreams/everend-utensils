@@ -1,0 +1,16 @@
+[app]
+title = Everend Utensils
+project_dir = .
+input_file = main.py
+exec_directory = build
+
+[python]
+python_path = .venv/Scripts/python.exe
+packages = PySide6,pypdf,fitz,reportlab,pdf2docx,PIL,img2pdf,openai-whisper,pydub,pyperclip
+
+[qt]
+modules = Core,Gui,Widgets
+
+[nuitka]
+mode = standalone
+extra_args = --assume-yes-for-downloads

@@ -1,0 +1,78 @@
+# Everend Utensils
+
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![PySide6](https://img.shields.io/badge/PySide6-6.6%2B-41CD52?logo=qt&logoColor=white)
+![License](https://img.shields.io/badge/license-MIT-green)
+
+Suite Open Source de utilidades locales para documentos PDF, imágenes y audio. Everend Utensils ofrece una interfaz de escritorio sencilla y un núcleo de operaciones reutilizable para futuras interfaces de línea de comandos o plugins.
+
+## Qué incluye
+
+- **PDF:** fusionar, dividir, comprimir, extraer texto e imágenes, marcas de agua y conversiones a Word o imágenes.
+- **Imágenes:** redimensionar, comprimir, recortar, convertir formatos y crear PDF desde varias imágenes.
+- **Audio:** transcribir MP3, WAV, OPUS, OGG, M4A, AAC o FLAC con Whisper local (opcional).
+- **Flujo de trabajo:** arrastrar y soltar, filtrado por compatibilidad, progreso, cancelación y carpetas de salida organizadas.
+
+La aplicación procesa los archivos localmente. La transcripción descarga el modelo de Whisper la primera vez y requiere FFmpeg.
+
+## Inicio rápido
+
+Requisitos: Python 3.10 o superior.
+
+```bash
+git clone <URL_DEL_REPOSITORIO>
+cd everend-utensils
+python -m venv .venv
+# Windows
+.venv\Scripts\activate
+# macOS/Linux
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -e .
+python main.py
+```
+
+También puedes ejecutar `everend-utensils` después de la instalación.
+
+### Audio opcional
+
+```bash
+pip install -e ".[audio]"
+```
+
+Instala FFmpeg con el gestor de paquetes de tu sistema o consulta [INSTALL_AUDIO.md](INSTALL_AUDIO.md). En Windows, la distribución empaquetada puede incluirlo en `resources/ffmpeg/`.
+
+## Desarrollo
+
+```bash
+pip install -e ".[dev]"
+python -m unittest discover -s tests -v
+```
+
+El entorno virtual local debe vivir en `.venv/` y los resultados generados en `output/`; ambos están excluidos de Git. En Windows también puedes usar `dev_everend_utensils.bat` para lanzar la aplicación desde el entorno del proyecto.
+
+Consulta [CONTRIBUTING.md](CONTRIBUTING.md), [docs/architecture.md](docs/architecture.md) y [docs/roadmap.md](docs/roadmap.md) antes de añadir una utilidad.
+
+## Estructura
+
+```text
+everend-utensils/
+├── main.py                  # Punto de entrada de escritorio
+├── pyproject.toml           # Metadatos, dependencias y comando everend-utensils
+├── src/
+│   ├── core/                # Contratos, catálogo y orquestación
+│   ├── processors/          # Operaciones PDF, imágenes y audio
+│   ├── gui/                 # Ventana y widgets PySide6
+│   └── utils/               # Configuración y gestión de archivos
+├── tests/                   # Pruebas del núcleo sin abrir la GUI
+├── packaging/windows/       # Configuración del instalador Windows
+└── docs/                    # Arquitectura y hoja de ruta
+```
+
+## Licencia
+
+Everend Utensils se distribuye bajo la [licencia MIT](LICENSE). Las dependencias de terceros conservan sus propias licencias.
+
+## Estado
+
+El proyecto está en fase alpha. La API interna puede cambiar mientras se consolida el sistema de operaciones y plugins. Las ideas y contribuciones son bienvenidas mediante issues y pull requests.

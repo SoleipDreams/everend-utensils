@@ -1,0 +1,19 @@
+name: Solicitud de funcionalidad
+description: Propón una nueva utilidad o mejora.
+title: "[Feature]: "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema que resuelve
+      description: Describe el flujo actual y por qué es insuficiente.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Propuesta
+      description: Explica el resultado deseado y formatos involucrados.
+    validations:
+      required: true

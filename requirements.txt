@@ -1,0 +1,24 @@
+# Full desktop installation. For a lighter install use: pip install -e .
+# Optional audio dependencies can be installed with: pip install -e ".[audio]"
+
+# GUI Framework
+PySide6>=6.6.0
+
+# PDF Processing
+pypdf>=3.17.0
+PyMuPDF>=1.23.0
+reportlab>=4.0.0
+pdf2docx>=0.5.6
+
+# Image Processing
+Pillow>=10.1.0
+opencv-python>=4.8.0
+img2pdf>=0.5.0
+
+# Audio Processing & Transcription
+openai-whisper>=20231117
+pydub>=0.25.1
+pyperclip>=1.8.2
+
+# Note: FFmpeg is required for audio processing
+# Install separately: https://ffmpeg.org/download.html
