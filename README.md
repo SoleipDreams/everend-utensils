@@ -1,4 +1,8 @@
-# Everend Utensils
+<p align="center">
+  <img src="assets/brand/everend-utensils-logo.png" width="180" alt="Everend Utensils logo">
+</p>
+
+<h1 align="center">Everend Utensils</h1>
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/PySide6-6.6%2B-41CD52?logo=qt&logoColor=white)
