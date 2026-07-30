@@ -3,6 +3,7 @@ title = Everend Utensils
 project_dir = .
 input_file = main.py
 exec_directory = build
+icon = resources/branding/everend-utensils.ico
 
 [python]
 python_path = .venv/Scripts/python.exe
