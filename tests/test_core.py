@@ -59,6 +59,35 @@ class OperationCoreTests(unittest.TestCase):
             with Image.open(result.output_files[0]) as converted:
                 self.assertEqual(converted.format, "TIFF")
 
+    def test_output_manager_can_keep_results_in_the_base_folder(self):
+        with tempfile.TemporaryDirectory(prefix="everend-utensils-output-test-") as directory:
+            root = Path(directory) / "output"
+            manager = OutputManager(root, create_subfolders=False)
+
+            output_path = manager.get_output_path("pdf", "document.pdf")
+
+            self.assertEqual(output_path.parent, root)
+            self.assertEqual(manager.get_output_directory("image"), root)
+            self.assertFalse((root / "PDFs").exists())
+
+    def test_pdf_split_without_subfolders_writes_directly_to_output(self):
+        with tempfile.TemporaryDirectory(prefix="everend-utensils-flat-output-test-") as directory:
+            root = Path(directory)
+            source = root / "sample.pdf"
+            document = canvas.Canvas(str(source))
+            document.drawString(72, 720, "First page")
+            document.showPage()
+            document.drawString(72, 720, "Second page")
+            document.save()
+
+            output = root / "output"
+            result = OperationService(OutputManager(output, create_subfolders=False)).run(
+                OperationRequest("split_pdf", [source], {}, output)
+            )
+
+            self.assertEqual(len(result.output_files), 2)
+            self.assertTrue(all(path.parent == output for path in result.output_files))
+
 
 if __name__ == "__main__":
     unittest.main()

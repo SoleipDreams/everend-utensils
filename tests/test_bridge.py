@@ -1,0 +1,80 @@
+"""Pruebas del contrato que consumirá la futura interfaz Tauri."""
+
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from src.bridge.cli import BridgeServer
+from src.bridge.protocol import list_image_formats, list_tools, validate_files
+
+
+class BridgeProtocolTests(unittest.TestCase):
+    def test_list_tools_exposes_complete_catalog(self):
+        tools = list_tools()
+        operation_ids = {tool["operation_id"] for tool in tools}
+        self.assertEqual(len(tools), 15)
+        self.assertIn("pdf_editor", operation_ids)
+        editor = next(tool for tool in tools if tool["operation_id"] == "pdf_editor")
+        self.assertEqual(editor["execution_mode"], "editor")
+        self.assertIn("resize_image", operation_ids)
+        self.assertIn("audio_to_text", operation_ids)
+
+    def test_validate_files_accepts_supported_input_without_existence_check(self):
+        result = validate_files("resize_image", [Path("image.png")], check_exists=False)
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["operation"]["category"], "Imágenes")
+
+    def test_image_formats_include_ico_from_pillow(self):
+        formats = list_image_formats()
+        names = {image_format["format"] for image_format in formats}
+        self.assertIn("ICO", names)
+        self.assertGreater(len(formats), 5)
+
+    def test_validate_files_rejects_wrong_extension(self):
+        result = validate_files("resize_image", [Path("document.pdf")], check_exists=False)
+        self.assertFalse(result["valid"])
+
+    def test_validate_files_rejects_missing_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = validate_files("resize_image", [Path(directory) / "missing.png"])
+        self.assertFalse(result["valid"])
+        self.assertIn("No se encontró", result["reason"])
+
+    def test_audio_dependency_response_keeps_the_request_id(self):
+        output = io.StringIO()
+        server = BridgeServer()
+        server._protocol_stdout = output
+
+        server.handle({"id": "audio-status", "command": "audio_dependencies"})
+
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["id"], "audio-status")
+        self.assertEqual(result["type"], "result")
+        self.assertIn("ok", result)
+        self.assertIn("dependencies", result)
+
+    @patch("src.bridge.cli.AudioProcessor.install_dependencies")
+    def test_audio_install_response_does_not_duplicate_ok(self, install_dependencies):
+        install_dependencies.return_value = {
+            "ok": True,
+            "dependencies": [],
+            "installable": True,
+            "message": "Audio listo.",
+        }
+        output = io.StringIO()
+        server = BridgeServer()
+        server._protocol_stdout = output
+
+        server.handle({"id": "audio-install", "command": "install_audio_dependencies"})
+
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["id"], "audio-install")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["type"], "result")
+
+
+if __name__ == "__main__":
+    unittest.main()

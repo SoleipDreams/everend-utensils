@@ -22,6 +22,7 @@ class OperationDefinition:
     max_files: Optional[int] = 1
     parameters: Tuple[str, ...] = ()
     dependency_hint: str = ""
+    execution_mode: str = "batch"
 
     def supports(self, files: List[Path]) -> bool:
         """Indica si todos los archivos y la cantidad son compatibles."""

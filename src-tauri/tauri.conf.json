@@ -1,0 +1,44 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Everend Utensils",
+  "version": "0.1.0",
+  "identifier": "com.soleipdreams.everend-utensils",
+  "build": {
+    "beforeDevCommand": "node frontend/node_modules/vite/bin/vite.js --config frontend/vite.config.ts --host 127.0.0.1",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "node frontend/node_modules/vite/bin/vite.js build --config frontend/vite.config.ts",
+    "frontendDist": "../frontend/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Everend Utensils",
+        "width": 1180,
+        "height": 820,
+        "minWidth": 900,
+        "minHeight": 680,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Utility",
+    "externalBin": [
+      "binaries/everend-bridge"
+    ],
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../LICENSE.MIT": "LICENSE.MIT",
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    },
+    "icon": [
+      "../resources/branding/everend-utensils.ico"
+    ],
+    "shortDescription": "Herramientas sencillas para tus archivos"
+  }
+}

@@ -83,6 +83,45 @@ QWidget {
     padding: 10px 12px;
 }
 
+#modeCard {
+    background-color: #FCFCFC;
+    border: 1px solid #D1DFE0;
+    border-radius: 10px;
+}
+
+#modeCard:hover {
+    border-color: #72C2B9;
+    background-color: #F8FCFB;
+}
+
+#modeChoice {
+    color: #162844;
+    font-size: 14px;
+    font-weight: 700;
+}
+
+#modeChoice::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #8AA8AA;
+    border-radius: 7px;
+    background-color: #FCFCFC;
+}
+
+#modeChoice::indicator:hover {
+    border-color: #0F6E82;
+}
+
+#modeChoice::indicator:checked {
+    border: 1px solid #0F6E82;
+    background-color: #0F6E82;
+}
+
+#modeDescription {
+    color: #52677C;
+    font-size: 12px;
+}
+
 /* Acciones */
 QPushButton {
     background-color: #FCFCFC;

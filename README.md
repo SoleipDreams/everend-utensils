@@ -6,13 +6,14 @@
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/PySide6-6.6%2B-41CD52?logo=qt&logoColor=white)
-![License](https://img.shields.io/badge/license-MIT-green)
+![License](https://img.shields.io/badge/license-AGPL--3.0-green)
 
 Suite Open Source de utilidades locales para documentos PDF, imágenes y audio. Everend Utensils ofrece una interfaz de escritorio sencilla y un núcleo de operaciones reutilizable para futuras interfaces de línea de comandos o plugins.
 
 ## Qué incluye
 
 - **PDF:** fusionar, dividir, comprimir, extraer texto e imágenes, marcas de agua y conversiones a Word o imágenes.
+- **Editor PDF:** previsualización local, edición no destructiva, texto, imágenes, anotaciones, formularios, páginas y firma digital PAdES con P12/PFX.
 - **Imágenes:** redimensionar, comprimir, recortar, convertir formatos y crear PDF desde varias imágenes.
 - **Audio:** transcribir MP3, WAV, OPUS, OGG, M4A, AAC o FLAC con Whisper local (opcional).
 - **Flujo de trabajo:** arrastrar y soltar, filtrado por compatibilidad, progreso, cancelación y carpetas de salida organizadas.
@@ -75,7 +76,7 @@ everend-utensils/
 
 ## Licencia
 
-Everend Utensils se distribuye bajo la [licencia MIT](LICENSE). Las dependencias de terceros conservan sus propias licencias.
+Everend Utensils se distribuye bajo la [GNU Affero General Public License v3](LICENSE). El código publicado originalmente bajo MIT conserva su aviso en [LICENSE.MIT](LICENSE.MIT), y las dependencias de terceros conservan sus propias licencias; consulta [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Estado
 

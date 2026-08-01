@@ -11,26 +11,29 @@ from typing import Optional
 class OutputManager:
     """Gestiona la organización de archivos de salida."""
     
-    def __init__(self, base_output: str = "output"):
+    def __init__(self, base_output: str = "output", create_subfolders: bool = True):
         """
         Inicializa el gestor de salida.
         
         Args:
             base_output: Ruta base para carpeta de salida
+            create_subfolders: Si es True, organiza los resultados por tipo.
         """
         self.base_output = Path(base_output).expanduser()
         self.base_output.mkdir(parents=True, exist_ok=True)
         
-        # Crear subcarpetas por tipo
-        self.folders = {
+        self.create_subfolders = create_subfolders
+        folder_map = {
             'pdf': self.base_output / "PDFs",
             'word': self.base_output / "Words",
             'image': self.base_output / "Images",
             'text': self.base_output / "Texts"
         }
-        
-        for folder in self.folders.values():
-            folder.mkdir(parents=True, exist_ok=True)
+        self.folders = folder_map if create_subfolders else {}
+
+        if create_subfolders:
+            for folder in self.folders.values():
+                folder.mkdir(parents=True, exist_ok=True)
     
     def generate_filename(self, original_name: str, operation: str, extension: str) -> str:
         """
@@ -70,11 +73,17 @@ class OutputManager:
         Returns:
             Path completo donde guardar el archivo
         """
-        if file_type.lower() not in self.folders:
+        if not self.create_subfolders or file_type.lower() not in self.folders:
             # Por defecto usar carpeta base
             return self.base_output / filename
         
         return self.folders[file_type.lower()] / filename
+
+    def get_output_directory(self, file_type: str) -> Path:
+        """Obtiene la carpeta de destino para operaciones con varios archivos."""
+        if not self.create_subfolders:
+            return self.base_output
+        return self.folders.get(file_type.lower(), self.base_output)
     
     def save_file(self, source_path: Path, file_type: str, operation: str) -> Path:
         """
@@ -138,7 +147,11 @@ class OutputManager:
         """
         import shutil
         
-        if file_type and file_type.lower() in self.folders:
+        if not self.create_subfolders:
+            for item in self.base_output.iterdir():
+                if item.is_file():
+                    item.unlink()
+        elif file_type and file_type.lower() in self.folders:
             folder = self.folders[file_type.lower()]
             for item in folder.iterdir():
                 if item.is_file():
@@ -157,6 +170,9 @@ class OutputManager:
         Returns:
             Diccionario con cantidad de archivos por tipo
         """
+        if not self.create_subfolders:
+            return {"base": len([item for item in self.base_output.iterdir() if item.is_file()])}
+
         stats = {}
         for file_type, folder in self.folders.items():
             stats[file_type] = len(list(folder.glob('*')))

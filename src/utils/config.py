@@ -27,6 +27,14 @@ class Config:
         """Establece la carpeta de salida."""
         self.settings.setValue("output_folder", folder)
 
+    def get_create_output_subfolders(self) -> bool:
+        """Indica si los resultados se separan en carpetas por tipo."""
+        return bool(self.settings.value("create_output_subfolders", True, type=bool))
+
+    def set_create_output_subfolders(self, enabled: bool):
+        """Establece si los resultados se separan en carpetas por tipo."""
+        self.settings.setValue("create_output_subfolders", bool(enabled))
+
     @staticmethod
     def _get_default_output_folder() -> Path:
         """Devuelve una ruta escribible por el usuario en cada sistema."""

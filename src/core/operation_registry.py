@@ -38,6 +38,18 @@ class OperationRegistry:
     """Registro central que evita duplicar reglas en cada widget."""
 
     _operations = (
+        OperationDefinition(
+            "pdf_editor",
+            "Editor PDF",
+            "PDF",
+            "Edita visualmente texto, imágenes, anotaciones, formularios y páginas.",
+            PDF,
+            1,
+            1,
+            (),
+            "",
+            "editor",
+        ),
         OperationDefinition("merge_pdfs", "Fusionar PDFs", "PDF", "Une varios PDF en un solo archivo.", PDF, 2, None),
         OperationDefinition("split_pdf", "Dividir PDF", "PDF", "Crea un archivo por página o por grupo de páginas.", PDF, 1, 1, ("pages_per_file",)),
         OperationDefinition("compress_pdf", "Comprimir PDF", "PDF", "Reduce el contenido comprimible del PDF.", PDF),
@@ -60,7 +72,6 @@ class OperationRegistry:
             1,
             1,
             ("language",),
-            "Requiere Whisper y FFmpeg.",
         ),
     )
 

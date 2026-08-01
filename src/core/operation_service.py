@@ -34,6 +34,8 @@ class OperationService:
     ) -> OperationResult:
         token = cancellation_token or CancellationToken()
         definition = OperationRegistry.get(request.operation_id)
+        if definition.execution_mode != "batch":
+            raise ValueError(f"La operación «{definition.label}» requiere una interfaz interactiva.")
         files = [Path(path) for path in request.input_files]
         if not definition.supports(files):
             raise ValueError(f"Los archivos seleccionados no son compatibles con «{definition.label}».")
@@ -57,7 +59,9 @@ class OperationService:
             output = self.file_manager.get_output_path("pdf", self.file_manager.generate_filename(files[0].stem, "fusionado", ".pdf"))
             outputs = [self.pdf_processor.merge_pdfs(files, output)]
         elif operation == "split_pdf":
-            folder = self.file_manager.folders["pdf"] / f"{files[0].stem}_dividido"
+            folder = self.file_manager.get_output_directory("pdf")
+            if self.file_manager.create_subfolders:
+                folder = folder / f"{files[0].stem}_dividido"
             outputs = self.pdf_processor.split_pdf(files[0], folder, int(params.get("pages_per_file", 1)))
         elif operation == "compress_pdf":
             output = self.file_manager.get_output_path("pdf", self.file_manager.generate_filename(files[0].stem, "comprimido", ".pdf"))
@@ -67,7 +71,9 @@ class OperationService:
             self.pdf_processor.extract_text(files[0], output)
             outputs = [output]
         elif operation == "extract_images":
-            folder = self.file_manager.folders["image"] / f"{files[0].stem}_imagenes"
+            folder = self.file_manager.get_output_directory("image")
+            if self.file_manager.create_subfolders:
+                folder = folder / f"{files[0].stem}_imagenes"
             outputs = self.pdf_processor.extract_images(files[0], folder)
         elif operation == "add_watermark":
             text = str(params.get("watermark_text", "")).strip()
@@ -79,7 +85,9 @@ class OperationService:
             output = self.file_manager.get_output_path("word", self.file_manager.generate_filename(files[0].stem, "convertido", ".docx"))
             outputs = [self.pdf_processor.pdf_to_word(files[0], output)]
         elif operation == "pdf_to_images":
-            folder = self.file_manager.folders["image"] / f"{files[0].stem}_paginas"
+            folder = self.file_manager.get_output_directory("image")
+            if self.file_manager.create_subfolders:
+                folder = folder / f"{files[0].stem}_paginas"
             outputs = self.image_processor.pdf_to_images(files[0], folder)
         elif operation == "images_to_pdf":
             output = self.file_manager.get_output_path("pdf", self.file_manager.generate_filename("imagenes", "pdf", ".pdf"))

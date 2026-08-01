@@ -21,7 +21,7 @@ UninstallDisplayIcon={app}\main.exe
 
 [Files]
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\..\resources\ffmpeg\ffmpeg.exe"; DestDir: "{app}\resources\ffmpeg"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\..\resources\ffmpeg\ffmpeg.exe"; DestDir: "{app}\resources\ffmpeg"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Everend Utensils"; Filename: "{app}\main.exe"

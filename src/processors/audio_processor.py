@@ -8,6 +8,7 @@ import tempfile
 import os
 import importlib.util
 import shutil
+import subprocess
 import sys
 
 
@@ -96,6 +97,12 @@ class AudioProcessor:
         which = shutil.which("ffmpeg")
         if which:
             candidates.append(Path(which))
+        try:
+            import imageio_ffmpeg
+
+            candidates.append(Path(imageio_ffmpeg.get_ffmpeg_exe()))
+        except (ImportError, RuntimeError, OSError):
+            pass
         return next((path for path in candidates if path.exists()), None)
 
     @staticmethod
@@ -108,15 +115,76 @@ class AudioProcessor:
         return ffmpeg
 
     @staticmethod
+    def dependency_status() -> Dict:
+        """Devuelve el estado accionable de las dependencias de transcripción."""
+        whisper_ready = all(
+            importlib.util.find_spec(module) is not None
+            for module in ("whisper", "pydub", "pyperclip")
+        )
+        ffmpeg = AudioProcessor._bundled_ffmpeg()
+        pip_available = importlib.util.find_spec("pip") is not None
+        dependencies = [
+            {
+                "id": "whisper",
+                "installed": whisper_ready,
+                "details": "openai-whisper, pydub y pyperclip",
+                "installable": pip_available,
+            },
+            {
+                "id": "ffmpeg",
+                "installed": ffmpeg is not None,
+                "details": str(ffmpeg) if ffmpeg else "",
+                "installable": pip_available,
+            },
+        ]
+        ready = all(item["installed"] for item in dependencies)
+        return {
+            "ok": ready,
+            "dependencies": dependencies,
+            "installable": pip_available,
+            "message": "Audio listo." if ready else "Faltan dependencias de audio.",
+        }
+
+    @staticmethod
+    def install_dependencies() -> Dict:
+        """Instala las dependencias de audio en el entorno que ejecuta el puente."""
+        status = AudioProcessor.dependency_status()
+        if status["ok"]:
+            return status
+        if not status["installable"]:
+            raise RuntimeError("Este entorno no incluye pip para instalar las dependencias de audio.")
+
+        dependencies = {item["id"]: item for item in status["dependencies"]}
+        packages = []
+        if not dependencies["whisper"]["installed"]:
+            packages.extend(["openai-whisper", "pydub", "pyperclip"])
+        if not dependencies["ffmpeg"]["installed"]:
+            packages.append("imageio-ffmpeg")
+
+        completed = subprocess.run(
+            [sys.executable, "-m", "pip", "install", *packages],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=900,
+            check=False,
+        )
+        if completed.returncode != 0:
+            details = (completed.stderr or completed.stdout).strip().splitlines()
+            detail = details[-1] if details else "pip no devolvió detalles."
+            raise RuntimeError(f"No se pudieron instalar las dependencias de audio: {detail}")
+
+        final_status = AudioProcessor.dependency_status()
+        if not final_status["ok"]:
+            raise RuntimeError("La instalación terminó, pero aún faltan dependencias de audio.")
+        return final_status
+
+    @staticmethod
     def missing_dependencies() -> List[str]:
         """Devuelve dependencias faltantes para mostrar un diagnóstico accionable."""
-        missing = []
-        for module, label in (("whisper", "openai-whisper"), ("pydub", "pydub"), ("pyperclip", "pyperclip")):
-            if importlib.util.find_spec(module) is None:
-                missing.append(label)
-        if AudioProcessor._bundled_ffmpeg() is None:
-            missing.append("FFmpeg")
-        return missing
+        status = AudioProcessor.dependency_status()
+        return [item["id"] for item in status["dependencies"] if not item["installed"]]
     
     @staticmethod
     def transcribe_audio(input_path: Path, output_path: Path, 

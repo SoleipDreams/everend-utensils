@@ -37,6 +37,7 @@ class FileDropZone(QWidget):
         """Inicializa la zona de drop."""
         super().__init__()
         self.files: List[Path] = []
+        self.allowed_extensions = set(self.ALLOWED_EXTENSIONS)
         self.init_ui()
         self.setAcceptDrops(True)
     
@@ -104,7 +105,7 @@ class FileDropZone(QWidget):
             
             if file_path.is_file():
                 # Validar extensión
-                if file_path.suffix.lower() in self.ALLOWED_EXTENSIONS:
+                if file_path.suffix.lower() in self.allowed_extensions:
                     if file_path not in self.files:
                         self.files.append(file_path)
                         new_files.append(file_path)
@@ -120,7 +121,7 @@ class FileDropZone(QWidget):
         
         # Mostrar mensaje si hay archivos rechazados
         if rejected_files:
-            extensions = ', '.join(self.ALLOWED_EXTENSIONS)
+            extensions = ', '.join(sorted(self.allowed_extensions))
             print(f"⚠️  Algunos archivos fueron rechazados. Extensiones permitidas: {extensions}")
         
         event.acceptProposedAction()
@@ -143,11 +144,22 @@ class FileDropZone(QWidget):
     def get_files(self) -> List[Path]:
         """Obtiene la lista actual de archivos."""
         return self.files.copy()
+
+    def set_allowed_extensions(self, extensions) -> None:
+        """Limita los archivos aceptados por esta zona para el modo dirigido."""
+        self.allowed_extensions = {
+            extension.lower() if extension.startswith(".") else f".{extension.lower()}"
+            for extension in extensions
+        }
+        invalid_files = [path for path in self.files if path.suffix.lower() not in self.allowed_extensions]
+        if invalid_files:
+            self.files = [path for path in self.files if path not in invalid_files]
+            self.update_file_list()
     
     def add_files(self, file_paths: List[Path]):
         """Añade archivos programáticamente."""
         for file_path in file_paths:
-            if file_path.suffix.lower() in self.ALLOWED_EXTENSIONS:
+            if file_path.suffix.lower() in self.allowed_extensions:
                 if file_path not in self.files:
                     self.files.append(file_path)
         

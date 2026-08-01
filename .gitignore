@@ -1,5 +1,11 @@
 # Python
 __pycache__/
+frontend/node_modules/
+frontend/dist/
+node_modules/
+src-tauri/target/
+src-tauri/binaries/*.exe
+output/sidecar-build/
 *.py[cod]
 *.egg-info/
 .Python
