@@ -27,7 +27,8 @@ class OutputManager:
             'pdf': self.base_output / "PDFs",
             'word': self.base_output / "Words",
             'image': self.base_output / "Images",
-            'text': self.base_output / "Texts"
+            'text': self.base_output / "Texts",
+            'video': self.base_output / "Videos",
         }
         self.folders = folder_map if create_subfolders else {}
 

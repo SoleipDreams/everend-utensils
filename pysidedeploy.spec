@@ -7,7 +7,7 @@ icon = resources/branding/everend-utensils.ico
 
 [python]
 python_path = .venv/Scripts/python.exe
-packages = PySide6,pypdf,fitz,reportlab,pdf2docx,PIL,img2pdf,openai-whisper,pydub,audioop,pyperclip,imageio_ffmpeg
+packages = PySide6,pypdf,fitz,reportlab,pdf2docx,PIL,img2pdf,openai-whisper,pydub,audioop,pyperclip,imageio_ffmpeg,yt_dlp
 
 [qt]
 modules = Core,Gui,Widgets

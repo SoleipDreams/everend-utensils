@@ -91,9 +91,23 @@ class AudioProcessor:
         candidates = []
         if getattr(sys, "frozen", False):
             base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
-            candidates.extend([base / executable, base / "ffmpeg" / executable, base / "resources" / "ffmpeg" / executable])
+            executable_root = Path(sys.executable).parent
+            candidates.extend([
+                base / executable,
+                base / "ffmpeg" / executable,
+                base / "resources" / "ffmpeg" / executable,
+                base / "optional" / "ffmpeg" / executable,
+                executable_root / executable,
+                executable_root / "ffmpeg" / executable,
+                executable_root / "resources" / "ffmpeg" / executable,
+                executable_root / "optional" / "ffmpeg" / executable,
+            ])
         app_root = Path(__file__).resolve().parents[2]
-        candidates.extend([app_root / "resources" / "ffmpeg" / executable, app_root / "bin" / executable])
+        candidates.extend([
+            app_root / "resources" / "ffmpeg" / executable,
+            app_root / "bin" / executable,
+            app_root / "optional" / "ffmpeg" / executable,
+        ])
         which = shutil.which("ffmpeg")
         if which:
             candidates.append(Path(which))

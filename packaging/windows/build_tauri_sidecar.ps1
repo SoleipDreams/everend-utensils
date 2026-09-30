@@ -25,6 +25,8 @@ New-Item -ItemType Directory -Force -Path $BuildRoot, $WorkDirectory, $SpecDirec
     --hidden-import pyhanko.sign.validation `
     --hidden-import pyhanko_certvalidator `
     --hidden-import imageio_ffmpeg `
+    --hidden-import yt_dlp `
+    --collect-all yt_dlp `
     --collect-binaries imageio_ffmpeg `
     --collect-data imageio_ffmpeg `
     (Join-Path $PSScriptRoot "bridge_entry.py")

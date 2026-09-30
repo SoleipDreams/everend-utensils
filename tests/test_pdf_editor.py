@@ -19,6 +19,16 @@ from src.processors.pdf_editor_processor import PDFEditorProcessor
 
 
 class PDFEditorProcessorTests(unittest.TestCase):
+    def test_export_save_options_follow_compression_choice(self):
+        self.assertEqual(
+            PDFEditorProcessor._export_save_options({"optimize": True}),
+            {"garbage": 4, "deflate": True, "clean": False},
+        )
+        self.assertEqual(
+            PDFEditorProcessor._export_save_options({"optimize": False}),
+            {"garbage": 0, "deflate": False, "clean": False},
+        )
+
     def _source(self, root: Path) -> Path:
         source = root / "source.pdf"
         document = canvas.Canvas(str(source))
@@ -56,6 +66,10 @@ class PDFEditorProcessorTests(unittest.TestCase):
             source = self._source(root)
             processor = PDFEditorProcessor()
             inspection = processor.inspect(source)
+            self.assertEqual(inspection["page_count"], 2)
+            self.assertIn("Helvetica", inspection["fonts"])
+            self.assertEqual(inspection["image_count"], 0)
+            self.assertGreaterEqual(inspection["text_block_count"], 2)
             pages = []
             for source_index in (1, 0):
                 page = inspection["pages"][source_index]
@@ -81,7 +95,7 @@ class PDFEditorProcessorTests(unittest.TestCase):
                 {
                     "id": "replacement",
                     "page_id": "source-0",
-                    "type": "replace_text",
+                    "type": "edit_text",
                     "bounds": replacement_bounds,
                     "rotation": 0,
                     "z_index": 1,
@@ -160,7 +174,7 @@ class PDFEditorProcessorTests(unittest.TestCase):
             manifest["objects"] = [{
                 "id": "redaction-regression",
                 "page_id": "source-0",
-                "type": "replace_text",
+                "type": "edit_text",
                 "bounds": {"x": 70, "y": 55, "width": 230, "height": 28},
                 "rotation": 0,
                 "z_index": 1,

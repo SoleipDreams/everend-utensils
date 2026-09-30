@@ -3,11 +3,12 @@
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from .models import CancellationToken, OperationRequest, OperationResult, ProgressCallback
+from .models import CancellationToken, OperationRequest, OperationResult, ProgressCallback, StatusCallback
 from .operation_registry import OperationRegistry
 from ..processors.audio_processor import AudioProcessor
 from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
+from ..processors.video_downloader import VideoDownloader
 from ..utils.file_manager import OutputManager as FileManager
 
 
@@ -20,17 +21,20 @@ class OperationService:
         pdf_processor: Optional[PDFProcessor] = None,
         image_processor: Optional[ImageProcessor] = None,
         audio_processor: Optional[AudioProcessor] = None,
+        youtube_processor: Optional[VideoDownloader] = None,
     ) -> None:
         self.file_manager = file_manager
         self.pdf_processor = pdf_processor or PDFProcessor()
         self.image_processor = image_processor or ImageProcessor()
         self.audio_processor = audio_processor or AudioProcessor()
+        self.youtube_processor = youtube_processor or VideoDownloader()
 
     def run(
         self,
         request: OperationRequest,
         progress_callback: Optional[ProgressCallback] = None,
         cancellation_token: Optional[CancellationToken] = None,
+        status_callback: Optional[StatusCallback] = None,
     ) -> OperationResult:
         token = cancellation_token or CancellationToken()
         definition = OperationRegistry.get(request.operation_id)
@@ -55,7 +59,30 @@ class OperationService:
         outputs: List[Path]
         metadata = {"operation_id": operation, "label": definition.label}
 
-        if operation == "merge_pdfs":
+        if operation == "youtube_download":
+            url = str(params.get("url", "")).strip()
+            quality = str(params.get("quality", "best"))
+            container = str(params.get("format", "mp4")).lower()
+            folder = self.file_manager.get_output_directory("video")
+
+            def report_youtube_progress(value: int) -> None:
+                self._report(progress_callback, max(10, min(99, int(value))))
+
+            def report_youtube_status(message: str) -> None:
+                self._report_status(status_callback, message)
+
+            result = self.youtube_processor.download_video(
+                url,
+                folder,
+                quality=quality,
+                container=container,
+                progress_callback=report_youtube_progress,
+                status_callback=report_youtube_status,
+                cancellation_checker=token.is_cancelled,
+            )
+            outputs = [Path(result["output_path"])]
+            metadata.update({key: value for key, value in result.items() if key != "output_path"})
+        elif operation == "merge_pdfs":
             output = self.file_manager.get_output_path("pdf", self.file_manager.generate_filename(files[0].stem, "fusionado", ".pdf"))
             outputs = [self.pdf_processor.merge_pdfs(files, output)]
         elif operation == "split_pdf":
@@ -95,6 +122,27 @@ class OperationService:
         elif operation == "resize_image":
             output = self.file_manager.get_output_path("image", self.file_manager.generate_filename(files[0].stem, f"redimensionado_{params['width']}x{params['height']}", files[0].suffix))
             outputs = [self.image_processor.resize_image(files[0], output, int(params["width"]), int(params["height"]))]
+        elif operation == "enhance_image":
+            scale = int(params.get("scale", 4))
+            tile_size = int(params.get("tile_size", 256))
+            output = self.file_manager.get_output_path(
+                "image",
+                self.file_manager.generate_filename(files[0].stem, f"mejorada_x{scale}", ".png"),
+            )
+
+            def report_image_progress(value: int) -> None:
+                self._report(progress_callback, 10 + int(value * 0.9))
+
+            outputs = [
+                self.image_processor.enhance_image(
+                    files[0],
+                    output,
+                    scale=scale,
+                    tile_size=tile_size,
+                    progress_callback=report_image_progress,
+                    cancellation_checker=token.is_cancelled,
+                )
+            ]
         elif operation == "compress_image":
             output = self.file_manager.get_output_path("image", self.file_manager.generate_filename(files[0].stem, f"comprimido_q{params['quality']}", files[0].suffix))
             outputs = [self.image_processor.compress_image(files[0], output, int(params["quality"]))]
@@ -126,6 +174,11 @@ class OperationService:
     def _report(callback: Optional[ProgressCallback], value: int) -> None:
         if callback:
             callback(value)
+
+    @staticmethod
+    def _report_status(callback: Optional[StatusCallback], message: str) -> None:
+        if callback:
+            callback(message)
 
     def _validate_audio_dependencies(self) -> None:
         missing = AudioProcessor.missing_dependencies()

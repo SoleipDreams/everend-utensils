@@ -1,11 +1,60 @@
 """
 Gestión de configuración y preferencias de usuario.
 """
-from PySide6.QtCore import QSettings
+import json
+import base64
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 import os
 import platform
+
+try:
+    from PySide6.QtCore import QSettings as _QtSettings
+except (ImportError, OSError):  # El bridge empaquetado funciona sin cargar Qt.
+    _QtSettings = None
+
+
+class _JsonSettings:
+    """Backend mínimo para el bridge headless cuando Qt no está disponible."""
+
+    def __init__(self) -> None:
+        root = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        self._path = root / "Everend Utensils" / "settings.json"
+        self._values: dict[str, Any] = {}
+        try:
+            self._values = json.loads(self._path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, OSError, ValueError):
+            self._values = {}
+
+    def value(self, key: str, default: Any = None, type: Any = None) -> Any:
+        value = self._values.get(key, default)
+        if type is bool:
+            if isinstance(value, str):
+                return value.lower() in {"1", "true", "yes", "on"}
+            return bool(value)
+        if type is not None and value is not None:
+            try:
+                return type(value)
+            except (TypeError, ValueError):
+                return default
+        return value
+
+    def setValue(self, key: str, value: Any) -> None:
+        if isinstance(value, bytes):
+            value = {"__bytes__": base64.b64encode(value).decode("ascii")}
+        self._values[key] = value
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.write_text(json.dumps(self._values, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def sync(self) -> None:
+        return None
+
+    def clear(self) -> None:
+        self._values.clear()
+        try:
+            self._path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 class Config:
@@ -13,7 +62,7 @@ class Config:
     
     def __init__(self):
         """Inicializa el gestor de configuración."""
-        self.settings = QSettings("SoleipDreams", "EverendUtensils")
+        self.settings = _QtSettings("SoleipDreams", "EverendUtensils") if _QtSettings else _JsonSettings()
         self._default_output = str(self._get_default_output_folder())
         self._default_quality = 85
         self._default_whisper_model = "base"

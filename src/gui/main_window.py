@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QLineEdit,
     QStyle,
     QSizePolicy,
     QStackedWidget,
@@ -194,6 +195,18 @@ class MainWindow(QMainWindow):
         button_row.addWidget(self.open_files_button)
         button_row.addStretch()
         automatic_layout.addLayout(button_row)
+
+        youtube_row = QHBoxLayout()
+        youtube_row.addWidget(QLabel("URL del video:"))
+        self.youtube_url_input = QLineEdit()
+        self.youtube_url_input.setPlaceholderText("Pega aquí una URL de video compatible")
+        self.youtube_url_input.setClearButtonEnabled(True)
+        youtube_row.addWidget(self.youtube_url_input, 1)
+        self.youtube_url_button = QPushButton("Usar URL")
+        self.youtube_url_button.setObjectName("secondaryButton")
+        self.youtube_url_button.setEnabled(False)
+        youtube_row.addWidget(self.youtube_url_button)
+        automatic_layout.addLayout(youtube_row)
 
         self.drop_zone = FileDropZone()
         automatic_layout.addWidget(self.drop_zone, 1)
@@ -421,6 +434,8 @@ class MainWindow(QMainWindow):
         self.automatic_mode_radio.clicked.connect(lambda: self._set_workflow_mode("automatic"))
         self.directed_mode_radio.clicked.connect(lambda: self._set_workflow_mode("directed"))
         self.open_files_button.clicked.connect(self.open_files_dialog)
+        self.youtube_url_input.textChanged.connect(lambda text: self.youtube_url_button.setEnabled(bool(text.strip())))
+        self.youtube_url_button.clicked.connect(self.start_youtube_from_url)
         self.continue_button.clicked.connect(lambda: self._go_to(1))
         self.operation_back_button.clicked.connect(lambda: self._go_to(0))
         self.drop_zone.files_dropped.connect(self.on_files_changed)
@@ -482,6 +497,20 @@ class MainWindow(QMainWindow):
             self.operation_selector.set_operations([])
             self.status_bar.showMessage("Agrega archivos para comenzar")
 
+    def start_youtube_from_url(self) -> None:
+        """Abre la configuración del descargador desde el modo automático."""
+        url = self.youtube_url_input.text().strip()
+        if not url:
+            return
+        self.selected_definition = OperationRegistry.get("youtube_download")
+        self.selected_files = []
+        self.operation_config.set_definition(self.selected_definition)
+        url_control = self.operation_config.controls.get("url")
+        if isinstance(url_control, QLineEdit):
+            url_control.setText(url)
+        self.config_files_label.setText("Fuente: URL del video")
+        self._go_to(2)
+
     def _file_summary(self, files: Optional[List[Path]] = None) -> str:
         selected = self.selected_files if files is None else files
         names = ", ".join(path.name for path in selected[:4])
@@ -497,6 +526,12 @@ class MainWindow(QMainWindow):
 
     def select_directed_operation(self, operation_id: str) -> None:
         self.selected_definition = OperationRegistry.get(operation_id)
+        if operation_id == "youtube_download":
+            self.selected_files = []
+            self.operation_config.set_definition(self.selected_definition)
+            self.config_files_label.setText("Fuente: URL del video")
+            self._go_to(2)
+            return
         self.directed_drop_zone.clear_files()
         self.directed_drop_zone.set_allowed_extensions(self.selected_definition.extensions)
         self.directed_operation_summary.setText(
@@ -547,7 +582,8 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(self._file_requirement(self.selected_definition))
 
     def start_operation(self, parameters: dict) -> None:
-        if not self.selected_definition or not self.selected_files:
+        url_operation = self.selected_definition and self.selected_definition.operation_id == "youtube_download"
+        if not self.selected_definition or (not self.selected_files and not url_operation):
             return
         request = OperationRequest(
             operation_id=self.selected_definition.operation_id,
@@ -617,6 +653,7 @@ class MainWindow(QMainWindow):
             self.cancel_operation()
         self.drop_zone.clear_files()
         self.directed_drop_zone.clear_files()
+        self.youtube_url_input.clear()
         self.selected_definition = None
         self.selected_files = []
         self.output_manager.clear_list()

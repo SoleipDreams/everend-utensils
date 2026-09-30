@@ -1,5 +1,5 @@
 """
-Panel de herramientas con pestañas para operaciones PDF, Imágenes y Conversiones.
+Panel de herramientas con pestañas para operaciones PDF, Imágenes y Audio.
 """
 from PySide6.QtWidgets import (
     QApplication,
@@ -54,14 +54,6 @@ class ToolPanel(QWidget):
             self.image_tab,
             QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DesktopIcon),
             "Imágenes",
-        )
-        
-        # Pestaña Conversión
-        self.conversion_tab = self.create_conversion_tab()
-        self.tabs.addTab(
-            self.conversion_tab,
-            QApplication.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload),
-            "Conversión",
         )
         
         # Pestaña Audio
@@ -128,11 +120,26 @@ class ToolPanel(QWidget):
         watermark_layout.addLayout(wm_input_layout)
         watermark_layout.addWidget(self.add_watermark_btn)
         watermark_group.setLayout(watermark_layout)
+
+        # Grupo: Conversiones desde PDF
+        pdf_conversion_group = QGroupBox("Conversiones")
+        pdf_conversion_layout = QGridLayout()
+
+        self.pdf_to_word_btn = QPushButton("PDF → Word")
+        self.pdf_to_word_btn.clicked.connect(lambda: self.operation_requested.emit("pdf_to_word", {}))
+
+        self.pdf_to_images_btn = QPushButton("PDF → Imágenes")
+        self.pdf_to_images_btn.clicked.connect(lambda: self.operation_requested.emit("pdf_to_images", {}))
+
+        pdf_conversion_layout.addWidget(self.pdf_to_word_btn, 0, 0)
+        pdf_conversion_layout.addWidget(self.pdf_to_images_btn, 0, 1)
+        pdf_conversion_group.setLayout(pdf_conversion_layout)
         
         # Añadir grupos
         layout.addWidget(manip_group)
         layout.addWidget(extract_group)
         layout.addWidget(watermark_group)
+        layout.addWidget(pdf_conversion_group)
         layout.addStretch()
         
         widget.setLayout(layout)
@@ -216,43 +223,14 @@ class ToolPanel(QWidget):
         crop_layout.addLayout(crop_input_layout)
         crop_layout.addWidget(self.crop_btn)
         crop_group.setLayout(crop_layout)
-        
-        # Añadir grupos
-        layout.addWidget(resize_group)
-        layout.addWidget(compress_group)
-        layout.addWidget(crop_group)
-        layout.addStretch()
-        
-        widget.setLayout(layout)
-        return widget
-    
-    def create_conversion_tab(self) -> QWidget:
-        """Crea la pestaña de conversiones."""
-        widget = QWidget()
-        layout = QVBoxLayout()
-        
-        # Grupo: PDF
-        pdf_group = QGroupBox("Conversiones PDF")
-        pdf_layout = QGridLayout()
-        
-        self.pdf_to_word_btn = QPushButton("PDF → Word")
-        self.pdf_to_word_btn.clicked.connect(lambda: self.operation_requested.emit("pdf_to_word", {}))
-        
-        self.pdf_to_images_btn = QPushButton("PDF → Imágenes")
-        self.pdf_to_images_btn.clicked.connect(lambda: self.operation_requested.emit("pdf_to_images", {}))
-        
+
+        # Grupo: Conversión de imágenes
+        image_conversion_group = QGroupBox("Convertir")
+        image_conversion_layout = QVBoxLayout()
+
         self.images_to_pdf_btn = QPushButton("Imágenes → PDF")
         self.images_to_pdf_btn.clicked.connect(lambda: self.operation_requested.emit("images_to_pdf", {}))
-        
-        pdf_layout.addWidget(self.pdf_to_word_btn, 0, 0)
-        pdf_layout.addWidget(self.pdf_to_images_btn, 0, 1)
-        pdf_layout.addWidget(self.images_to_pdf_btn, 1, 0)
-        pdf_group.setLayout(pdf_layout)
-        
-        # Grupo: Formato de Imagen
-        format_group = QGroupBox("Convertir Formato de Imagen")
-        format_layout = QVBoxLayout()
-        
+
         format_input_layout = QHBoxLayout()
         format_input_layout.addWidget(QLabel("Formato destino:"))
         self.format_combo = QComboBox()
@@ -260,17 +238,51 @@ class ToolPanel(QWidget):
             self.format_combo.addItem(image_format["label"], image_format)
         format_input_layout.addWidget(self.format_combo)
         format_input_layout.addStretch()
-        
+
         self.convert_format_btn = QPushButton("Convertir Formato")
         self.convert_format_btn.clicked.connect(self.request_convert_format)
-        
-        format_layout.addLayout(format_input_layout)
-        format_layout.addWidget(self.convert_format_btn)
-        format_group.setLayout(format_layout)
+
+        image_conversion_layout.addWidget(self.images_to_pdf_btn)
+        image_conversion_layout.addLayout(format_input_layout)
+        image_conversion_layout.addWidget(self.convert_format_btn)
+        image_conversion_group.setLayout(image_conversion_layout)
+
+        # Grupo: Mejorar con IA
+        enhance_group = QGroupBox("Mejorar con IA")
+        enhance_layout = QVBoxLayout()
+
+        enhance_options_layout = QHBoxLayout()
+        enhance_options_layout.addWidget(QLabel("Escala:"))
+        self.enhance_scale = QComboBox()
+        self.enhance_scale.addItem("2×", 2)
+        self.enhance_scale.addItem("3×", 3)
+        self.enhance_scale.addItem("4×", 4)
+        self.enhance_scale.setCurrentIndex(2)
+        enhance_options_layout.addWidget(self.enhance_scale)
+
+        enhance_options_layout.addWidget(QLabel("Tesela:"))
+        self.enhance_tile_size = QComboBox()
+        self.enhance_tile_size.addItem("Automático", 0)
+        self.enhance_tile_size.addItem("128 px", 128)
+        self.enhance_tile_size.addItem("256 px", 256)
+        self.enhance_tile_size.addItem("512 px", 512)
+        self.enhance_tile_size.setCurrentIndex(2)
+        enhance_options_layout.addWidget(self.enhance_tile_size)
+        enhance_options_layout.addStretch()
+
+        self.enhance_image_btn = QPushButton("Mejorar imagen con IA")
+        self.enhance_image_btn.clicked.connect(self.request_enhance_image)
+
+        enhance_layout.addLayout(enhance_options_layout)
+        enhance_layout.addWidget(self.enhance_image_btn)
+        enhance_group.setLayout(enhance_layout)
         
         # Añadir grupos
-        layout.addWidget(pdf_group)
-        layout.addWidget(format_group)
+        layout.addWidget(resize_group)
+        layout.addWidget(enhance_group)
+        layout.addWidget(compress_group)
+        layout.addWidget(crop_group)
+        layout.addWidget(image_conversion_group)
         layout.addStretch()
         
         widget.setLayout(layout)
@@ -291,6 +303,15 @@ class ToolPanel(QWidget):
             "height": self.height_input.value()
         }
         self.operation_requested.emit("resize_image", params)
+
+    def request_enhance_image(self):
+        """Solicita mejorar la imagen con Real-ESRGAN."""
+        tile_size = self.enhance_tile_size.currentData()
+        params = {
+            "scale": int(self.enhance_scale.currentData() or 4),
+            "tile_size": int(tile_size if tile_size is not None else 256),
+        }
+        self.operation_requested.emit("enhance_image", params)
     
     def request_compress_image(self):
         """Solicita comprimir con la calidad ingresada."""
@@ -376,5 +397,4 @@ class ToolPanel(QWidget):
         """Habilita o deshabilita todos los botones."""
         self.pdf_tab.setEnabled(enabled)
         self.image_tab.setEnabled(enabled)
-        self.conversion_tab.setEnabled(enabled)
         self.audio_tab.setEnabled(enabled)

@@ -9,6 +9,7 @@ export type Tool = {
   parameters: string[];
   dependency_hint: string | null;
   execution_mode: "batch" | "editor";
+  availability?: "available" | "planned";
 };
 
 export type ImageFormat = {
@@ -31,6 +32,11 @@ export type BridgeResponse = {
   tools?: Tool[];
   formats?: ImageFormat[];
   output_settings?: OutputSettings;
+  preview?: {
+    data_uri: string;
+    width: number;
+    height: number;
+  };
   dependencies?: AudioDependency[];
   installable?: boolean;
   message?: string;

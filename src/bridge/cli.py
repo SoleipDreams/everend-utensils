@@ -8,12 +8,16 @@ a stderr para no romper el canal de comunicación.
 from __future__ import annotations
 
 import contextlib
+import base64
+import io
 import json
 import sys
 import threading
 import traceback
 from pathlib import Path
 from typing import Any
+
+from PIL import Image
 
 from ..core.models import CancellationToken, OperationRequest
 from ..core.operation_service import OperationService
@@ -62,6 +66,10 @@ class BridgeServer:
 
         if command == "list_image_formats":
             self.emit(response(identifier, type="result", ok=True, formats=list_image_formats()))
+            return True
+
+        if command == "preview_image":
+            self._preview_image(payload, identifier)
             return True
 
         if command == "get_output_settings":
@@ -166,6 +174,45 @@ class BridgeServer:
             )
         )
 
+    def _preview_image(self, payload: dict[str, Any], identifier: str) -> None:
+        """Devuelve una miniatura segura para representar un recorte visual."""
+        input_file = Path(str(payload.get("input_file", ""))).expanduser()
+        if not input_file.is_file():
+            self.emit(response(identifier, type="error", ok=False, reason="No se encontró la imagen seleccionada."))
+            return
+
+        try:
+            with Image.open(input_file) as source:
+                width, height = source.size
+                preview = source.copy()
+                resampling = getattr(getattr(Image, "Resampling", Image), "LANCZOS", getattr(Image, "LANCZOS", 1))
+                preview.thumbnail((1400, 900), resampling)
+                if "A" in preview.getbands():
+                    canvas = Image.new("RGBA", preview.size, "white")
+                    canvas.alpha_composite(preview.convert("RGBA"))
+                    preview = canvas.convert("RGB")
+                else:
+                    preview = preview.convert("RGB")
+                buffer = io.BytesIO()
+                preview.save(buffer, format="JPEG", quality=84, optimize=True)
+        except Exception as exc:  # noqa: BLE001 - el error debe llegar a la interfaz
+            self.emit(response(identifier, type="error", ok=False, reason=f"No se pudo previsualizar la imagen: {exc}"))
+            return
+
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+        self.emit(
+            response(
+                identifier,
+                type="result",
+                ok=True,
+                preview={
+                    "data_uri": f"data:image/jpeg;base64,{encoded}",
+                    "width": width,
+                    "height": height,
+                },
+            )
+        )
+
     def _start_operation(self, payload: dict[str, Any], identifier: str) -> None:
         operation_id = str(payload.get("operation_id", ""))
         input_files = [Path(file) for file in payload.get("input_files", [])]
@@ -213,8 +260,16 @@ class BridgeServer:
             def report(progress: int) -> None:
                 self.emit(response(identifier, type="progress", ok=True, value=progress))
 
+            def report_status(message: str) -> None:
+                self.emit(response(identifier, type="console", ok=True, message=message))
+
             with contextlib.redirect_stdout(sys.stderr):
-                result = service.run(request, progress_callback=report, cancellation_token=token)
+                result = service.run(
+                    request,
+                    progress_callback=report,
+                    cancellation_token=token,
+                    status_callback=report_status,
+                )
             self.emit(
                 response(
                     identifier,

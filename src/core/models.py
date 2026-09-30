@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
 
 ProgressCallback = Callable[[int], None]
+StatusCallback = Callable[[str], None]
 
 
 @dataclass(frozen=True)
@@ -26,10 +27,12 @@ class OperationDefinition:
 
     def supports(self, files: List[Path]) -> bool:
         """Indica si todos los archivos y la cantidad son compatibles."""
-        if not files or len(files) < self.min_files:
+        if len(files) < self.min_files:
             return False
         if self.max_files is not None and len(files) > self.max_files:
             return False
+        if not files:
+            return self.min_files == 0
         return all(path.suffix.lower() in self.extensions for path in files)
 
 

@@ -3,6 +3,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from reportlab.pdfgen import canvas
 from PIL import Image
@@ -20,6 +21,41 @@ class OperationCoreTests(unittest.TestCase):
         self.assertIn("pdf_to_images", {item.operation_id for item in OperationRegistry.compatible(pdf)})
         self.assertNotIn("merge_pdfs", {item.operation_id for item in OperationRegistry.compatible(pdf)})
         self.assertIn("merge_pdfs", {item.operation_id for item in OperationRegistry.compatible(many_pdfs)})
+
+    def test_youtube_operation_accepts_url_without_input_files(self):
+        definition = OperationRegistry.get("youtube_download")
+
+        self.assertTrue(definition.supports([]))
+        self.assertEqual(definition.parameters, ("url", "quality", "format"))
+
+    def test_youtube_download_routes_url_and_metadata_to_processor(self):
+        with tempfile.TemporaryDirectory(prefix="everend-utensils-youtube-test-") as directory:
+            root = Path(directory)
+            output = root / "video.mp4"
+            youtube_processor = Mock()
+            youtube_processor.download_video.return_value = {
+                "output_path": output,
+                "title": "Example video",
+                "video_id": "abc123",
+                "quality": "720",
+                "format": "mp4",
+            }
+
+            result = OperationService(
+                OutputManager(root / "output"),
+                youtube_processor=youtube_processor,
+            ).run(
+                OperationRequest(
+                    "youtube_download",
+                    [],
+                    {"url": "https://youtu.be/abc123", "quality": "720", "format": "mp4"},
+                    root / "output",
+                )
+            )
+
+            self.assertEqual(result.output_files, [output])
+            self.assertEqual(result.metadata["video_id"], "abc123")
+            youtube_processor.download_video.assert_called_once()
 
     def test_pdf_to_images_runs_without_poppler(self):
         with tempfile.TemporaryDirectory(prefix="everend-utensils-test-") as directory:
@@ -58,6 +94,32 @@ class OperationCoreTests(unittest.TestCase):
             self.assertTrue(result.output_files[0].exists())
             with Image.open(result.output_files[0]) as converted:
                 self.assertEqual(converted.format, "TIFF")
+
+    def test_enhance_image_routes_scale_and_tile_to_ai_processor(self):
+        with tempfile.TemporaryDirectory(prefix="everend-utensils-ai-test-") as directory:
+            root = Path(directory)
+            source = root / "sample.jpg"
+            Image.new("RGB", (32, 24), (30, 120, 220)).save(source)
+            ai_processor = Mock()
+
+            def fake_enhance(input_path, output_path, scale, tile_size, progress_callback, cancellation_checker):
+                self.assertEqual(input_path, source)
+                self.assertEqual(scale, 2)
+                self.assertEqual(tile_size, 128)
+                Image.new("RGB", (64, 48), (30, 120, 220)).save(output_path)
+                if progress_callback:
+                    progress_callback(100)
+                return output_path
+
+            ai_processor.enhance_image.side_effect = fake_enhance
+            output = root / "output"
+            result = OperationService(OutputManager(output), image_processor=ai_processor).run(
+                OperationRequest("enhance_image", [source], {"scale": 2, "tile_size": 128}, output)
+            )
+
+            self.assertTrue(result.output_files[0].name.endswith("_sample_mejorada_x2.png"))
+            self.assertTrue(result.output_files[0].exists())
+            ai_processor.enhance_image.assert_called_once()
 
     def test_output_manager_can_keep_results_in_the_base_folder(self):
         with tempfile.TemporaryDirectory(prefix="everend-utensils-output-test-") as directory:

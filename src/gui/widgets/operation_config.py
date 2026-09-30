@@ -75,6 +75,26 @@ class OperationConfigWidget(QWidget):
             control.setToolTip("Número de páginas que tendrá cada archivo")
             self.controls["pages_per_file"] = control
             self.form_layout.addRow("Páginas por archivo:", control)
+        elif definition.operation_id == "youtube_download":
+            url = QLineEdit()
+            url.setPlaceholderText("https://…")
+            self.controls["url"] = url
+            self.form_layout.addRow("URL del video:", url)
+
+            quality = QComboBox()
+            quality.addItem("Mejor disponible", "best")
+            for value in ("2160", "1440", "1080", "720", "480", "360"):
+                quality.addItem(f"{value}p", value)
+            quality.setCurrentIndex(3)
+            self.controls["quality"] = quality
+            self.form_layout.addRow("Calidad:", quality)
+
+            container = QComboBox()
+            container.addItem("MP4", "mp4")
+            container.addItem("WebM", "webm")
+            self.controls["format"] = container
+            self.form_layout.addRow("Formato:", container)
+            self.form_layout.addRow(QLabel("Usa esta herramienta únicamente con contenido cuya descarga tengas autorizada."))
         elif definition.operation_id == "add_watermark":
             control = QLineEdit()
             control.setPlaceholderText("Ejemplo: CONFIDENCIAL")
@@ -88,6 +108,23 @@ class OperationConfigWidget(QWidget):
             self.controls.update(width=width, height=height)
             self.form_layout.addRow("Ancho (px):", width)
             self.form_layout.addRow("Alto (px):", height)
+        elif definition.operation_id == "enhance_image":
+            scale = QComboBox()
+            scale.addItem("2×", 2)
+            scale.addItem("3×", 3)
+            scale.addItem("4×", 4)
+            tile_size = QComboBox()
+            tile_size.addItem("Automático", 0)
+            tile_size.addItem("128 px", 128)
+            tile_size.addItem("256 px", 256)
+            tile_size.addItem("512 px", 512)
+            tile_size.setCurrentIndex(2)
+            scale.setToolTip("Escala final de salida con Real-ESRGAN")
+            tile_size.setToolTip("Usa teselas pequeñas si la imagen consume mucha memoria")
+            self.controls.update(scale=scale, tile_size=tile_size)
+            self.form_layout.addRow("Escala de salida:", scale)
+            self.form_layout.addRow("Tamaño de tesela:", tile_size)
+            self.form_layout.addRow(QLabel("La primera ejecución descargará el modelo Real-ESRGAN."))
         elif definition.operation_id == "compress_image":
             quality = self._spin(1, 100, 85)
             quality.setSuffix(" %")
@@ -135,7 +172,7 @@ class OperationConfigWidget(QWidget):
                     params["format"] = data["format"]
                     params["extension"] = data["extension"]
                 else:
-                    params[name] = data or control.currentText()
+                    params[name] = data if data is not None else control.currentText()
             elif isinstance(control, QLineEdit):
                 params[name] = control.text().strip()
             else:

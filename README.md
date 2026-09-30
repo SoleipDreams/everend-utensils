@@ -14,8 +14,9 @@ Suite Open Source de utilidades locales para documentos PDF, imágenes y audio. 
 
 - **PDF:** fusionar, dividir, comprimir, extraer texto e imágenes, marcas de agua y conversiones a Word o imágenes.
 - **Editor PDF:** previsualización local, edición no destructiva, texto, imágenes, anotaciones, formularios, páginas y firma digital PAdES con P12/PFX.
-- **Imágenes:** redimensionar, comprimir, recortar, convertir formatos y crear PDF desde varias imágenes.
+- **Imágenes:** redimensionar, mejorar con IA mediante Real-ESRGAN, comprimir, recortar, convertir formatos y crear PDF desde varias imágenes.
 - **Audio:** transcribir MP3, WAV, OPUS, OGG, M4A, AAC o FLAC con Whisper local (opcional).
+- **Videos:** descargar videos individuales autorizados desde proveedores compatibles con `yt-dlp` en MP4 o WebM (opcional).
 - **Flujo de trabajo:** arrastrar y soltar, filtrado por compatibilidad, progreso, cancelación y carpetas de salida organizadas.
 
 La aplicación procesa los archivos localmente. La transcripción descarga el modelo de Whisper la primera vez y requiere FFmpeg.
@@ -39,6 +40,10 @@ python main.py
 
 También puedes ejecutar `everend-utensils` después de la instalación.
 
+### Mejora de imágenes con IA
+
+La primera mejora descarga el runtime portátil oficial de Real-ESRGAN y sus modelos desde GitHub, y los guarda en la caché local del usuario. Las siguientes ejecuciones reutilizan esos archivos sin volver a descargarlos. En Windows no requiere instalar PyTorch ni CUDA.
+
 ### Audio opcional
 
 ```bash
@@ -46,6 +51,14 @@ pip install -e ".[audio]"
 ```
 
 Instala FFmpeg con el gestor de paquetes de tu sistema o consulta [INSTALL_AUDIO.md](INSTALL_AUDIO.md). En Windows, la distribución empaquetada puede incluirlo en `resources/ffmpeg/`.
+
+### Descarga de videos opcional
+
+```bash
+pip install -e ".[youtube]"
+```
+
+Para combinar video y audio separados en la mejor calidad, instala FFmpeg. La opción admite cualquier URL de video compatible con `yt-dlp`. Si ejecutas Everend desde Python, `yt-dlp` se instala automáticamente al iniciar la primera descarga. En el instalador `.exe` queda incluido durante el build. Usa esta herramienta únicamente con contenido cuya descarga tengas autorización para realizar.
 
 ## Desarrollo
 

@@ -9,6 +9,7 @@
 - PyInstaller instalado mediante `pip install -e ".[dev]"`.
 - Inno Setup para generar el instalador EXE.
 - Un `ffmpeg.exe` distribuible colocado en `resources/ffmpeg/ffmpeg.exe`.
+- Las dependencias completas instaladas con `pip install -e ".[all]"`, incluyendo `yt-dlp`.
 
 ## Build
 
@@ -36,4 +37,40 @@ pnpm --dir frontend install
 pnpm tauri build
 ```
 
-El primer comando genera `src-tauri/binaries/everend-bridge-x86_64-pc-windows-msvc.exe`. Tauri lo incluye como `externalBin`, junto con las licencias y avisos de terceros. La aplicación instalada usa este sidecar persistente y no necesita una instalación local de Python.
+El primer comando genera `src-tauri/binaries/everend-bridge-x86_64-pc-windows-msvc.exe`. Tauri lo incluye como `externalBin`, junto con las licencias y avisos de terceros. `yt-dlp` se incorpora al sidecar porque está instalado en `.venv` durante el build; la aplicación instalada no necesita una instalación local de Python ni de `yt-dlp`.
+
+## Build portable
+
+Para crear las dos versiones portables, con el ejecutable Tauri y el bridge autocontenido:
+
+```powershell
+.\packaging\windows\build_portable.ps1
+```
+
+El resultado queda separado en `output/portable/light/Everend Utensils/` y
+`output/portable/full/Everend Utensils/`. También se generan ZIP independientes
+en `output/`, por lo que la versión completa pesada se puede descargar solo cuando
+se necesite.
+
+Para generar solo una versión:
+
+```powershell
+.\packaging\windows\build_portable.ps1 -Variant Light
+.\packaging\windows\build_portable.ps1 -Variant Full
+```
+
+Para copiar los binarios existentes sin recompilar la aplicación Tauri:
+
+```powershell
+.\packaging\windows\build_portable.ps1 -SkipBuild
+```
+
+La portable no requiere Python ni `yt-dlp` instalados. El bridge portable usa `onedir` para arrancar sin la espera de extracción de un ejecutable `onefile`. Windows puede requerir Microsoft Edge WebView2 Runtime.
+
+La versión ligera conserva la descarga de videos, las operaciones PDF/imagen
+básicas y el bridge de yt-dlp. La transcripción Whisper, FFmpeg, PDF a Word y sus
+dependencias grandes quedan únicamente en la versión completa.
+
+Si una computadora no tiene FFmpeg en `PATH`, puede añadirse sin descargar la
+versión completa: usa `Everend-Utensils-0.1.0-portable-light-ffmpeg-addon-win-x64.zip`
+y extrae su carpeta `Everend Utensils` encima de la carpeta de la versión ligera.

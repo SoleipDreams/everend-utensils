@@ -24,14 +24,14 @@ const labels = {
   es: {
     title: "Editor PDF", back: "Volver", loading: "Preparando el documento...", password: "Este PDF esta protegido",
     passwordHint: "Introduce la contrasena para abrirlo. No se guardara.", open: "Abrir", wrongPassword: "No se pudo abrir el PDF.",
-    pages: "Paginas", properties: "Propiedades", document: "Documento", saveAs: "Guardar como", exported: "PDF exportado",
-    select: "Seleccionar", text: "Texto", replace: "Reemplazar texto", image: "Imagen", signature: "Firma visual", ink: "Lapiz",
+    pages: "Paginas", properties: "Propiedades", document: "Documento", overview: "Resumen del documento", overviewDescription: "Consulta la estructura del PDF antes de empezar a editarlo.", saveAs: "Guardar como", exported: "PDF exportado",
+    select: "Seleccionar", text: "Texto", edit: "Editar texto", image: "Imagen", signature: "Firma visual", ink: "Lapiz",
     highlight: "Resaltar", underline: "Subrayar", strikeout: "Tachar", rectangle: "Rectangulo", ellipse: "Elipse", line: "Linea",
     arrow: "Flecha", note: "Nota", link: "Enlace", redact: "Redactar", stamp: "Sello", form: "Formulario",
     undo: "Deshacer", redo: "Rehacer", delete: "Eliminar", duplicate: "Duplicar", rotate: "Rotar", blank: "Pagina en blanco",
     importPdf: "Importar PDF", imagePage: "Pagina desde imagen", extractPages: "Extraer paginas seleccionadas", crop: "Recorte de pagina", watermark: "Marca de agua", header: "Encabezado", footer: "Pie",
-    numbers: "Numerar paginas", metadata: "Metadatos", flattenForms: "Aplanar formularios", flattenAnnotations: "Aplanar anotaciones",
-    optimize: "Optimizar", digitalSign: "Firma digital PAdES", certificate: "Certificado P12/PFX", certificatePassword: "Contrasena",
+    numbers: "Numerar paginas", metadata: "Metadatos", fonts: "Fuentes", images: "Imagenes", textElements: "Elementos de texto", noFonts: "No se detectaron fuentes", noImages: "No se detectaron imagenes", flattenForms: "Aplanar formularios", flattenAnnotations: "Aplanar anotaciones",
+    optimize: "Optimizar", exportDescription: "Configura la compresion, las opciones del documento y los archivos adicionales.", compression: "Compresion", compressionDescription: "Elige si quieres priorizar un archivo mas pequeno o conservar el contenido sin comprimir.", compressed: "Con compresion", compressedDescription: "Reduce el tamano del PDF aplicando optimizacion y compresion de streams.", uncompressed: "Sin compresion", uncompressedDescription: "No comprime los streams. Puede generar un archivo mas grande.", documentOptions: "Opciones del documento", documentOptionsDescription: "Decide como tratar anotaciones y campos antes de exportar.", flattenAnnotationsDescription: "Integra las anotaciones en el contenido final del PDF.", flattenFormsDescription: "Convierte los campos rellenables en contenido fijo.", additionalOutputs: "Archivos adicionales", additionalOutputsDescription: "Genera copias utiles junto con el PDF exportado.", alsoGenerate: "Generar tambien", signatureDescription: "Anade una firma digital PAdES al documento exportado.", enableSignature: "Activar firma digital PAdES", digitalSign: "Firma digital PAdES", certificate: "Certificado P12/PFX", certificatePassword: "Contrasena",
     tsa: "TSA opcional", visibleSignature: "Firma visible", export: "Exportar PDF", cancel: "Cancelar", noSelection: "Selecciona un objeto",
     signaturePosition: "Posicion de la firma (puntos PDF)",
     signedWarning: "Este PDF contiene firmas. Editarlo puede invalidarlas.", xfaWarning: "Los formularios XFA se muestran, pero no son editables.",
@@ -39,14 +39,14 @@ const labels = {
   en: {
     title: "PDF Editor", back: "Back", loading: "Preparing document...", password: "This PDF is protected",
     passwordHint: "Enter its password. It will not be stored.", open: "Open", wrongPassword: "The PDF could not be opened.",
-    pages: "Pages", properties: "Properties", document: "Document", saveAs: "Save as", exported: "PDF exported",
-    select: "Select", text: "Text", replace: "Replace text", image: "Image", signature: "Visual signature", ink: "Pen",
+    pages: "Pages", properties: "Properties", document: "Document", overview: "Document overview", overviewDescription: "Review the PDF structure before you start editing it.", saveAs: "Save as", exported: "PDF exported",
+    select: "Select", text: "Text", edit: "Edit text", image: "Image", signature: "Visual signature", ink: "Pen",
     highlight: "Highlight", underline: "Underline", strikeout: "Strike out", rectangle: "Rectangle", ellipse: "Ellipse", line: "Line",
     arrow: "Arrow", note: "Note", link: "Link", redact: "Redact", stamp: "Stamp", form: "Form field",
     undo: "Undo", redo: "Redo", delete: "Delete", duplicate: "Duplicate", rotate: "Rotate", blank: "Blank page",
     importPdf: "Import PDF", imagePage: "Image page", extractPages: "Extract selected pages", crop: "Page crop", watermark: "Watermark", header: "Header", footer: "Footer",
-    numbers: "Page numbers", metadata: "Metadata", flattenForms: "Flatten forms", flattenAnnotations: "Flatten annotations",
-    optimize: "Optimize", digitalSign: "PAdES digital signature", certificate: "P12/PFX certificate", certificatePassword: "Password",
+    numbers: "Page numbers", metadata: "Metadata", fonts: "Fonts", images: "Images", textElements: "Text elements", noFonts: "No fonts detected", noImages: "No images detected", flattenForms: "Flatten forms", flattenAnnotations: "Flatten annotations",
+    optimize: "Optimize", exportDescription: "Configure compression, document options, and additional files.", compression: "Compression", compressionDescription: "Choose whether to prioritize a smaller file or keep the content uncompressed.", compressed: "Compressed", compressedDescription: "Reduces the PDF size with stream compression and optimization.", uncompressed: "Uncompressed", uncompressedDescription: "Leaves streams uncompressed. The resulting file may be larger.", documentOptions: "Document options", documentOptionsDescription: "Choose how annotations and fields should be handled before export.", flattenAnnotationsDescription: "Bakes annotations into the final PDF content.", flattenFormsDescription: "Turns fillable fields into fixed content.", additionalOutputs: "Additional files", additionalOutputsDescription: "Generate useful copies alongside the exported PDF.", alsoGenerate: "Also generate", signatureDescription: "Add a PAdES digital signature to the exported document.", enableSignature: "Enable PAdES digital signature", digitalSign: "PAdES digital signature", certificate: "P12/PFX certificate", certificatePassword: "Password",
     tsa: "Optional TSA", visibleSignature: "Visible signature", export: "Export PDF", cancel: "Cancel", noSelection: "Select an object",
     signaturePosition: "Signature position (PDF points)",
     signedWarning: "This PDF contains signatures. Editing it may invalidate them.", xfaWarning: "XFA forms are visible but not editable.",
@@ -283,7 +283,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
       setDraftInk([[x, y]]);
       return;
     }
-    if (activeTool === "image" || activeTool === "signature_visual" || activeTool === "replace_text") return;
+    if (activeTool === "image" || activeTool === "signature_visual" || activeTool === "edit_text") return;
     const objectOverrides: Partial<PdfEditorObject> = {
       bounds: { x, y, width: 150, height: activeTool === "text" ? 42 : 90 },
       payload: activeTool === "shape" ? { shape: shapeKind } : activeTool === "note" ? { text: "Nota" } : activeTool === "link" ? { url: "https://" } : activeTool === "form_field" ? { field_type: "text", name: uniqueId("field"), value: "" } : {},
@@ -312,12 +312,15 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   }
 
   function chooseTextBlock(page: PdfPageDescriptor, block: NonNullable<PdfPageDescriptor["text_blocks"]>[number]) {
-    if (!["replace_text", "highlight", "underline", "strikeout", "redaction"].includes(activeTool)) return;
+    if (!["edit_text", "highlight", "underline", "strikeout", "redaction"].includes(activeTool)) return;
+    const isEditText = activeTool === "edit_text";
     addObject(activeTool as PdfObjectType, {
       page_id: page.id,
       bounds: block.bounds,
-      payload: activeTool === "replace_text" ? { text: block.text, original_text: block.text } : {},
-      style: { color: "#e8b400", fill: activeTool === "redaction" ? "#000000" : "#fff38a", opacity: activeTool === "highlight" ? 0.45 : 1, font_size: block.size, font_name: "helv" },
+      payload: isEditText ? { text: block.text, original_text: block.text } : {},
+      style: isEditText
+        ? { color: "#172033", fill: "#ffffff", opacity: 1, font_size: block.size, font_name: "helv" }
+        : { color: "#e8b400", fill: activeTool === "redaction" ? "#000000" : "#fff38a", opacity: activeTool === "highlight" ? 0.45 : 1, font_size: block.size, font_name: "helv" },
     });
   }
 
@@ -506,22 +509,21 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   }
 
   const toolbar = useMemo(() => [
-    ["select", MousePointer2, c.select], ["text", Type, c.text], ["replace_text", TextCursorInput, c.replace],
+    ["select", MousePointer2, c.select], ["text", Type, c.text], ["edit_text", TextCursorInput, c.edit],
     ["image", Image, c.image], ["signature_visual", PenLine, c.signature], ["ink", PenLine, c.ink],
     ["highlight", Highlighter, c.highlight], ["underline", Underline, c.underline], ["strikeout", Strikethrough, c.strikeout],
     ["redaction", BoxSelect, c.redact], ["note", MessageSquare, c.note], ["link", Link, c.link],
     ["stamp", Stamp, c.stamp], ["form_field", FormInput, c.form],
   ] as const, [c]);
 
-  if (passwordNeeded) return <section className="pdf-editor-gate"><FileSignature size={38} /><h2>{c.password}</h2><p>{c.passwordHint}</p><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") submitPassword(); }} autoFocus /><button className="primary-button" onClick={submitPassword}>{c.open}</button>{error && <p className="pdf-editor-error">{error}</p>}</section>;
-  if (loading || !inspection || !pdfDocument || !activePage) return <section className="pdf-editor-gate"><div className="editor-spinner" /><h2>{c.loading}</h2>{error && <p className="pdf-editor-error">{error}</p>}<button className="secondary-button" onClick={closeEditor}>{c.back}</button></section>;
+  if (passwordNeeded) return <section className="pdf-editor-shell pdf-editor-gate"><FileSignature size={38} /><h2>{c.password}</h2><p>{c.passwordHint}</p><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") submitPassword(); }} autoFocus /><button className="primary-button" onClick={submitPassword}>{c.open}</button>{error && <p className="pdf-editor-error">{error}</p>}</section>;
+  if (loading || !inspection || !pdfDocument || !activePage) return <section className="pdf-editor-shell pdf-editor-gate"><div className="editor-spinner" /><h2>{c.loading}</h2>{error && <p className="pdf-editor-error">{error}</p>}<button className="secondary-button" onClick={closeEditor}>{c.back}</button></section>;
 
   const sourcePageIndex = activePage.source_path === inspection.path ? activePage.source_index : undefined;
   return <section className="pdf-editor-shell">
     <header className="pdf-editor-header">
       <div className="editor-document-title"><button className="icon-button" onClick={closeEditor} title={c.back}><ArrowLeft size={18} /></button><FileSignature size={21} /><span><strong>{c.title}</strong><small>{fileName(inspection.path)}{isDirty ? " *" : ""}</small></span></div>
-      <div className="editor-history"><button className="icon-button" onClick={() => dispatch({ type: "undo" })} disabled={!history.past.length} title={c.undo}><Undo2 size={17} /></button><button className="icon-button" onClick={() => dispatch({ type: "redo" })} disabled={!history.future.length} title={c.redo}><Redo2 size={17} /></button></div>
-      <div className="editor-save-actions">{outputPath && <button className="secondary-button compact" onClick={() => void openPath(outputPath)}><Download size={16} />{c.exported}</button>}<button className="primary-button compact" onClick={() => setExportOpen(true)}><Save size={17} />{c.saveAs}</button></div>
+      <div className="editor-header-actions"><div className="editor-history"><button className="icon-button" onClick={() => dispatch({ type: "undo" })} disabled={!history.past.length} title={c.undo}><Undo2 size={17} /></button><button className="icon-button" onClick={() => dispatch({ type: "redo" })} disabled={!history.future.length} title={c.redo}><Redo2 size={17} /></button></div><div className="editor-save-actions">{outputPath && <button className="secondary-button compact" onClick={() => void openPath(outputPath)}><Download size={16} />{c.exported}</button>}<button className="primary-button compact" onClick={() => setExportOpen(true)}><Save size={17} />{c.saveAs}</button></div></div>
     </header>
     {(hasExistingSignatures || inspection.has_xfa) && <div className="editor-warning">{hasExistingSignatures ? c.signedWarning : c.xfaWarning}</div>}
     {error && <div className="editor-error-banner"><span>{error}</span><button onClick={() => setError(null)}>×</button></div>}
@@ -540,16 +542,51 @@ export default function PDFEditor({ path, language, onClose }: Props) {
         <div className="page-stage" style={{ width: activePage.width * zoom, height: activePage.height * zoom, transform: `rotate(${activePage.rotation}deg)` }}>
           {sourcePageIndex !== undefined ? <PDFCanvas document={pdfDocument} pageIndex={sourcePageIndex} scale={zoom} rotation={0} /> : <div className="imported-page-preview"><FileImage size={42} /><span>{activePage.kind === "blank" ? c.blank : c.imagePage}</span></div>}
           <div className={`editor-overlay tool-${activeTool}`} onPointerDown={handlePagePointerDown} onPointerMove={handlePagePointerMove} onPointerUp={handlePagePointerUp}>
-            {activePage.text_blocks?.map((block, index) => <button key={`${block.text}-${index}`} className="text-hit-area" style={{ left: block.bounds.x * zoom, top: block.bounds.y * zoom, width: block.bounds.width * zoom, height: block.bounds.height * zoom }} onClick={(event) => { event.stopPropagation(); chooseTextBlock(activePage, block); }} title={activeTool === "replace_text" ? block.text : undefined} />)}
-            {document.objects.filter((item) => item.page_id === activePage.id).map((item) => { const bounds = draftBounds[item.id] || item.bounds; return <div key={item.id} className={`editor-object object-${item.type} ${selectedIds.includes(item.id) ? "selected" : ""} ${item.locked ? "locked" : ""}`} style={{ left: bounds.x * zoom, top: bounds.y * zoom, width: bounds.width * zoom, height: bounds.height * zoom, opacity: item.style.opacity ?? 1, color: item.style.color, background: item.type === "redaction" ? item.style.fill : item.type === "highlight" ? item.style.fill : undefined, borderColor: item.style.color, transform: `rotate(${item.rotation}deg)` }} onPointerDown={(event) => startDrag(event, item)} onPointerMove={dragObject} onPointerUp={finishDrag}>{item.type === "text" || item.type === "replace_text" || item.type === "stamp" ? <span style={{ fontSize: (item.style.font_size || 14) * zoom }}>{String(item.payload.text || "")}</span> : item.type === "image" || item.type === "signature_visual" ? <FileImage size={26} /> : item.type === "note" ? <MessageSquare size={20} /> : item.type === "form_field" ? <span className="form-preview">{String(item.payload.name || "Field")}</span> : item.type === "shape" ? <span className={`shape-preview ${String(item.payload.shape)}`} /> : null}{selectedIds.includes(item.id) && <span className="resize-handle" onPointerDown={(event) => startResize(event, item)} onPointerMove={dragObject} onPointerUp={finishDrag} />}</div>; })}
+            {activePage.text_blocks?.map((block, index) => <button key={`${block.text}-${index}`} className="text-hit-area" style={{ left: block.bounds.x * zoom, top: block.bounds.y * zoom, width: block.bounds.width * zoom, height: block.bounds.height * zoom }} onClick={(event) => { event.stopPropagation(); chooseTextBlock(activePage, block); }} title={activeTool === "edit_text" ? block.text : undefined} />)}
+            {document.objects.filter((item) => item.page_id === activePage.id).map((item) => { const bounds = draftBounds[item.id] || item.bounds; return <div key={item.id} className={`editor-object object-${item.type} ${selectedIds.includes(item.id) ? "selected" : ""} ${item.locked ? "locked" : ""}`} style={{ left: bounds.x * zoom, top: bounds.y * zoom, width: bounds.width * zoom, height: bounds.height * zoom, opacity: item.style.opacity ?? 1, color: item.style.color, background: item.type === "redaction" ? item.style.fill : item.type === "highlight" ? item.style.fill : undefined, borderColor: item.style.color, transform: `rotate(${item.rotation}deg)` }} onPointerDown={(event) => startDrag(event, item)} onPointerMove={dragObject} onPointerUp={finishDrag}>{item.type === "text" || item.type === "edit_text" || item.type === "stamp" ? <span style={{ fontSize: (item.style.font_size || 14) * zoom }}>{String(item.payload.text || "")}</span> : item.type === "image" || item.type === "signature_visual" ? <FileImage size={26} /> : item.type === "note" ? <MessageSquare size={20} /> : item.type === "form_field" ? <span className="form-preview">{String(item.payload.name || "Field")}</span> : item.type === "shape" ? <span className={`shape-preview ${String(item.payload.shape)}`} /> : null}{selectedIds.includes(item.id) && <span className="resize-handle" onPointerDown={(event) => startResize(event, item)} onPointerMove={dragObject} onPointerUp={finishDrag} />}</div>; })}
             {draftInk.length > 1 && <svg className="draft-ink"><polyline points={draftInk.map(([x, y]) => `${x * zoom},${y * zoom}`).join(" ")} fill="none" stroke="#172033" strokeWidth="2" /></svg>}
           </div>
         </div>
       </main>
-      <aside className="properties-sidebar"><div className="panel-heading"><strong>{selectedObject ? `${c.properties}${selectedIds.length > 1 ? ` (${selectedIds.length})` : ""}` : c.document}</strong>{selectedObject && <div className="object-arrange-actions"><button className="icon-button" onClick={() => alignSelection("left")} disabled={selectedIds.length < 2} title="Align left"><AlignLeft size={15} /></button><button className="icon-button" onClick={() => alignSelection("center")} disabled={selectedIds.length < 2} title="Align center"><AlignCenter size={15} /></button><button className="icon-button" onClick={() => alignSelection("right")} disabled={selectedIds.length < 2} title="Align right"><AlignRight size={15} /></button><button className="icon-button" onClick={() => moveSelectionLayer(-1)} title="Send backward"><ArrowDown size={15} /></button><button className="icon-button" onClick={() => moveSelectionLayer(1)} title="Bring forward"><ArrowUp size={15} /></button><button className="icon-button" onClick={() => updateSelected({ locked: !selectedObject.locked })}>{selectedObject.locked ? <Lock size={15} /> : <Unlock size={15} />}</button></div>}</div>{selectedObject ? <ObjectProperties object={selectedObject} onChange={updateSelected} onDelete={() => { dispatch({ type: "mutate", mutation: { type: "remove-objects", ids: selectedIds } }); setSelectedIds([]); }} labels={c} /> : <DocumentProperties document={document} onChange={(changes) => dispatch({ type: "mutate", mutation: { type: "document-operations", changes } })} labels={c} />}</aside>
+      <aside className="properties-sidebar"><div className="panel-heading"><strong>{selectedObject ? `${c.properties}${selectedIds.length > 1 ? ` (${selectedIds.length})` : ""}` : c.overview}</strong>{selectedObject && <div className="object-arrange-actions"><button className="icon-button" onClick={() => alignSelection("left")} disabled={selectedIds.length < 2} title="Align left"><AlignLeft size={15} /></button><button className="icon-button" onClick={() => alignSelection("center")} disabled={selectedIds.length < 2} title="Align center"><AlignCenter size={15} /></button><button className="icon-button" onClick={() => alignSelection("right")} disabled={selectedIds.length < 2} title="Align right"><AlignRight size={15} /></button><button className="icon-button" onClick={() => moveSelectionLayer(-1)} title="Send backward"><ArrowDown size={15} /></button><button className="icon-button" onClick={() => moveSelectionLayer(1)} title="Bring forward"><ArrowUp size={15} /></button><button className="icon-button" onClick={() => updateSelected({ locked: !selectedObject.locked })}>{selectedObject.locked ? <Lock size={15} /> : <Unlock size={15} />}</button></div>}</div>{selectedObject ? <ObjectProperties object={selectedObject} onChange={updateSelected} onDelete={() => { dispatch({ type: "mutate", mutation: { type: "remove-objects", ids: selectedIds } }); setSelectedIds([]); }} labels={c} /> : <DocumentOverview inspection={inspection} labels={c} />}</aside>
     </div>
     <footer className="pdf-editor-status"><span>{exporting ? `${language === "es" ? "Procesando" : "Processing"} ${exportProgress}%` : `${document.pages.findIndex((page) => page.id === activePage.id) + 1} / ${document.pages.length}`}</span><div><button onClick={() => setZoom((value) => Math.max(0.35, value - 0.1))}><ZoomOut size={16} /></button><span>{Math.round(zoom * 100)}%</span><button onClick={() => setZoom((value) => Math.min(2.5, value + 0.1))}><ZoomIn size={16} /></button></div></footer>
-    {exportOpen && <div className="editor-modal-backdrop"><section className="editor-export-modal" role="dialog" aria-modal="true"><h2>{c.saveAs}</h2><label><input type="checkbox" checked={optimize} onChange={(event) => setOptimize(event.target.checked)} />{c.optimize}</label><label><input type="checkbox" checked={flattenAnnotations} onChange={(event) => setFlattenAnnotations(event.target.checked)} />{c.flattenAnnotations}</label><label><input type="checkbox" checked={flattenForms} onChange={(event) => setFlattenForms(event.target.checked)} />{c.flattenForms}</label><div className="post-action-grid"><strong>{language === "es" ? "Generar tambien" : "Also generate"}</strong>{([['images', language === 'es' ? 'Paginas como imagenes' : 'Pages as images'], ['word', 'Word (.docx)'], ['text', language === 'es' ? 'Texto extraido' : 'Extracted text'], ['embedded_images', language === 'es' ? 'Imagenes incrustadas' : 'Embedded images']] as const).map(([action, label]) => <label key={action}><input type="checkbox" checked={postActions.includes(action)} onChange={(event) => setPostActions((current) => event.target.checked ? [...current, action] : current.filter((item) => item !== action))} />{label}</label>)}</div><hr /><label><input type="checkbox" checked={signEnabled} onChange={(event) => setSignEnabled(event.target.checked)} />{c.digitalSign}</label>{signEnabled && <div className="signature-options"><button className="secondary-button" onClick={() => void chooseCertificate()}><FileSignature size={16} />{certificatePath ? fileName(certificatePath) : c.certificate}</button><label>{c.certificatePassword}<input type="password" value={certificatePassword} onChange={(event) => setCertificatePassword(event.target.value)} autoComplete="off" /></label><label>{c.tsa}<input type="url" value={tsaUrl} onChange={(event) => setTsaUrl(event.target.value)} placeholder="https://tsa.example.com" /></label><label><input type="checkbox" checked={visibleSignature} onChange={(event) => setVisibleSignature(event.target.checked)} />{c.visibleSignature}</label></div>}{exporting && <div className="editor-export-progress"><span style={{ width: `${exportProgress}%` }} /></div>}<div className="modal-actions"><button className="secondary-button" onClick={() => { if (exporting && activeExportId.current) void cancelOperation(activeExportId.current); else setExportOpen(false); }}>{c.cancel}</button><button className="primary-button" disabled={exporting} onClick={() => void exportPdf()}><Save size={16} />{c.export}</button></div></section></div>}
+    {exportOpen && <div className="editor-modal-backdrop"><section className="editor-export-modal" role="dialog" aria-modal="true" aria-labelledby="pdf-export-title">
+      <h2 id="pdf-export-title">{c.saveAs}</h2>
+      <p className="export-modal-description">{c.exportDescription}</p>
+
+      <section className="export-section">
+        <div className="export-section-heading"><strong>{c.compression}</strong><small>{c.compressionDescription}</small></div>
+        <div className="export-choice-grid" role="radiogroup" aria-label={c.compression}>
+          <label className={`export-choice ${optimize ? "selected" : ""}`}><input type="radio" name="pdf-compression" checked={optimize} onChange={() => setOptimize(true)} /><span><strong>{c.compressed}</strong><small>{c.compressedDescription}</small></span></label>
+          <label className={`export-choice ${!optimize ? "selected" : ""}`}><input type="radio" name="pdf-compression" checked={!optimize} onChange={() => setOptimize(false)} /><span><strong>{c.uncompressed}</strong><small>{c.uncompressedDescription}</small></span></label>
+        </div>
+      </section>
+
+      <section className="export-section">
+        <div className="export-section-heading"><strong>{c.documentOptions}</strong><small>{c.documentOptionsDescription}</small></div>
+        <div className="export-check-list">
+          <label className="export-check"><input type="checkbox" checked={flattenAnnotations} onChange={(event) => setFlattenAnnotations(event.target.checked)} /><span><strong>{c.flattenAnnotations}</strong><small>{c.flattenAnnotationsDescription}</small></span></label>
+          <label className="export-check"><input type="checkbox" checked={flattenForms} onChange={(event) => setFlattenForms(event.target.checked)} /><span><strong>{c.flattenForms}</strong><small>{c.flattenFormsDescription}</small></span></label>
+        </div>
+      </section>
+
+      <section className="export-section">
+        <div className="export-section-heading"><strong>{c.additionalOutputs}</strong><small>{c.additionalOutputsDescription}</small></div>
+        <div className="post-action-grid">
+          {([['images', language === 'es' ? 'Paginas como imagenes' : 'Pages as images'], ['word', 'Word (.docx)'], ['text', language === 'es' ? 'Texto extraido' : 'Extracted text'], ['embedded_images', language === 'es' ? 'Imagenes incrustadas' : 'Embedded images']] as const).map(([action, label]) => <label className="export-check" key={action}><input type="checkbox" checked={postActions.includes(action)} onChange={(event) => setPostActions((current) => event.target.checked ? [...current, action] : current.filter((item) => item !== action))} /><span>{label}</span></label>)}
+        </div>
+      </section>
+
+      <section className="export-section">
+        <div className="export-section-heading"><strong>{c.digitalSign}</strong><small>{c.signatureDescription}</small></div>
+        <label className="export-check"><input type="checkbox" checked={signEnabled} onChange={(event) => setSignEnabled(event.target.checked)} /><span><strong>{c.enableSignature}</strong></span></label>
+        {signEnabled && <div className="signature-options"><button className="secondary-button" onClick={() => void chooseCertificate()}><FileSignature size={16} />{certificatePath ? fileName(certificatePath) : c.certificate}</button><label>{c.certificatePassword}<input type="password" value={certificatePassword} onChange={(event) => setCertificatePassword(event.target.value)} autoComplete="off" /></label><label>{c.tsa}<input type="url" value={tsaUrl} onChange={(event) => setTsaUrl(event.target.value)} placeholder="https://tsa.example.com" /></label><label><input type="checkbox" checked={visibleSignature} onChange={(event) => setVisibleSignature(event.target.checked)} />{c.visibleSignature}</label></div>}
+      </section>
+
+      {exporting && <div className="editor-export-progress"><span style={{ width: `${exportProgress}%` }} /></div>}
+      <div className="modal-actions"><button className="secondary-button" onClick={() => { if (exporting && activeExportId.current) void cancelOperation(activeExportId.current); else setExportOpen(false); }}>{c.cancel}</button><button className="primary-button" disabled={exporting} onClick={() => void exportPdf()}><Save size={16} />{c.export}</button></div>
+    </section></div>}
   </section>;
 }
 
@@ -569,7 +606,7 @@ function ObjectProperties({ object, onChange, onDelete, labels: c }: { object: P
       <label>Rotation<NumberInput value={object.rotation} onChange={(value) => onChange({ rotation: ((value % 360) + 360) % 360 })} /></label>
       <label>Layer<NumberInput value={object.z_index} onChange={(value) => onChange({ z_index: Math.max(0, Math.round(value)) })} /></label>
     </div>
-    {["text", "replace_text", "stamp", "note"].includes(object.type) && <label>Text<textarea value={String(object.payload.text || "")} onChange={(event) => updatePayload({ text: event.target.value })} /></label>}
+    {["text", "edit_text", "stamp", "note"].includes(object.type) && <label>Text<textarea value={String(object.payload.text || "")} onChange={(event) => updatePayload({ text: event.target.value })} /></label>}
     {object.type === "link" && <label>URL<input value={String(object.payload.url || "")} onChange={(event) => updatePayload({ url: event.target.value })} /></label>}
     {object.type === "form_field" && <>
       <label>Type<select value={String(object.payload.field_type || "text")} onChange={(event) => updatePayload({ field_type: event.target.value })}><option value="text">Text</option><option value="multiline">Multiline</option><option value="checkbox">Checkbox</option><option value="radio">Radio</option><option value="combo">Combo</option><option value="list">List</option><option value="signature">Signature</option></select></label>
@@ -580,7 +617,7 @@ function ObjectProperties({ object, onChange, onDelete, labels: c }: { object: P
       <label><input type="checkbox" checked={Boolean(object.payload.required)} onChange={(event) => updatePayload({ required: event.target.checked })} />Required</label>
       <label><input type="checkbox" checked={Boolean(object.payload.read_only)} onChange={(event) => updatePayload({ read_only: event.target.checked })} />Read only</label>
     </>}
-    {["text", "replace_text", "stamp"].includes(object.type) && <>
+    {["text", "edit_text", "stamp"].includes(object.type) && <>
       <label>Font size<NumberInput value={object.style.font_size || 14} onChange={(value) => updateStyle({ font_size: value })} /></label>
       <label>Alignment<select value={object.style.align || "left"} onChange={(event) => updateStyle({ align: event.target.value as "left" | "center" | "right" })}><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
     </>}
@@ -590,7 +627,27 @@ function ObjectProperties({ object, onChange, onDelete, labels: c }: { object: P
   </div>;
 }
 
-function DocumentProperties({ document, onChange, labels: c }: { document: PdfEditorDocument; onChange: (changes: Partial<PdfEditorDocument["document_operations"]>) => void; labels: typeof labels.en }) {
-  const ops = document.document_operations;
-  return <div className="property-form"><label>{c.watermark}<input value={ops.watermark || ""} onChange={(event) => onChange({ watermark: event.target.value })} /></label><label>{c.header}<input value={ops.header || ""} onChange={(event) => onChange({ header: event.target.value })} /></label><label>{c.footer}<input value={ops.footer || ""} onChange={(event) => onChange({ footer: event.target.value })} /></label><label className="check-row"><input type="checkbox" checked={Boolean(ops.page_numbers)} onChange={(event) => onChange({ page_numbers: event.target.checked })} />{c.numbers}</label><hr /><strong>{c.metadata}</strong>{["title", "author", "subject", "keywords"].map((key) => <label key={key}>{key}<input value={ops.metadata?.[key] || ""} onChange={(event) => onChange({ metadata: { ...(ops.metadata || {}), [key]: event.target.value } })} /></label>)}</div>;
+function DocumentOverview({ inspection, labels: c }: { inspection: PdfInspection; labels: typeof labels.en }) {
+  const metadata = inspection.metadata || {};
+  const formatBytes = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+  const metadataEntries = [
+    ["Title", metadata.title],
+    ["Author", metadata.author],
+    ["Subject", metadata.subject],
+  ].filter(([, value]) => value);
+  return <div className="document-overview">
+    <div className="overview-intro"><strong>{inspection.name}</strong><p>{c.overviewDescription}</p></div>
+    <div className="overview-stat-grid">
+      <div className="overview-stat"><strong>{inspection.page_count}</strong><span>{c.pages}</span></div>
+      <div className="overview-stat"><strong>{inspection.image_count}</strong><span>{c.images}</span></div>
+      <div className="overview-stat"><strong>{inspection.text_block_count}</strong><span>{c.textElements}</span></div>
+    </div>
+    <section className="overview-section"><div className="overview-section-heading"><strong>{c.fonts}</strong><small>{inspection.fonts.length}</small></div>{inspection.fonts.length ? <div className="font-list">{inspection.fonts.map((font) => <span className="font-chip" key={font}>{font}</span>)}</div> : <p className="overview-empty">{c.noFonts}</p>}</section>
+    <section className="overview-section"><div className="overview-section-heading"><strong>{c.metadata}</strong><small>{formatBytes(inspection.size)}</small></div>{metadataEntries.length ? <dl className="overview-metadata">{metadataEntries.map(([key, value]) => <div key={key}><dt>{key}</dt><dd title={String(value)}>{String(value)}</dd></div>)}</dl> : <p className="overview-empty">—</p>}</section>
+    {inspection.image_count === 0 && <p className="overview-empty overview-empty-note">{c.noImages}</p>}
+  </div>;
 }

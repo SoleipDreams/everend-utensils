@@ -13,7 +13,6 @@ pyHanko>=0.35.0,<0.36.0
 
 # Image Processing
 Pillow>=10.1.0
-opencv-python>=4.8.0
 img2pdf>=0.5.0
 
 # Audio Processing & Transcription
@@ -22,6 +21,9 @@ pydub>=0.25.1
 audioop-lts>=0.2.2; python_version >= "3.13"
 pyperclip>=1.8.2
 imageio-ffmpeg>=0.5.1
+
+# Video downloading from yt-dlp-compatible providers
+yt-dlp>=2024.12.13
 
 # Note: FFmpeg is required for audio processing
 # Install separately: https://ffmpeg.org/download.html

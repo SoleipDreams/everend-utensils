@@ -52,8 +52,8 @@ class OperationSelector(QWidget):
         category_icons = {
             "PDF": QStyle.StandardPixmap.SP_FileIcon,
             "Imágenes": QStyle.StandardPixmap.SP_DesktopIcon,
-            "Conversión": QStyle.StandardPixmap.SP_BrowserReload,
             "Audio": QStyle.StandardPixmap.SP_MediaVolume,
+            "Video": QStyle.StandardPixmap.SP_MediaPlay,
         }
         for category, definitions in grouped.items():
             group = QGroupBox(category)

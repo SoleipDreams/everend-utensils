@@ -3,5 +3,10 @@
   "identifier": "default",
   "description": "Permisos mínimos para la ventana principal",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:default"]
+  "permissions": [
+    "core:default",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "dialog:default"
+  ]
 }

@@ -7,6 +7,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 #[cfg(test)]
 use std::io::Read;
 #[cfg(test)]
@@ -93,6 +96,7 @@ fn packaged_bridge_executable() -> Option<PathBuf> {
     {
         let executable_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
         let candidates = [
+            executable_dir.join("bridge").join("everend-bridge.exe"),
             executable_dir.join("everend-bridge.exe"),
             executable_dir.join("everend-bridge-x86_64-pc-windows-msvc.exe"),
             executable_dir.join("everend-bridge"),
@@ -102,8 +106,12 @@ fn packaged_bridge_executable() -> Option<PathBuf> {
 }
 
 fn spawn_bridge() -> Result<BridgeLaunch, String> {
-    let root = workspace_root();
     let packaged_bridge = packaged_bridge_executable();
+    let root = packaged_bridge
+        .as_ref()
+        .and_then(|path| path.parent())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(workspace_root);
     let executable = packaged_bridge
         .clone()
         .unwrap_or_else(|| python_executable(&root));
@@ -111,6 +119,8 @@ fn spawn_bridge() -> Result<BridgeLaunch, String> {
     if packaged_bridge.is_none() {
         command.args(["-m", "src.bridge.cli"]);
     }
+    #[cfg(windows)]
+    command.creation_flags(0x08000000); // CREATE_NO_WINDOW; mantiene stdout para JSONL.
     let child = command
         .current_dir(&root)
         .stdin(Stdio::piped())

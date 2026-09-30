@@ -62,6 +62,16 @@ class PDFEditorProcessor:
     """Inspects PDFs and materializes a versioned edit manifest into a new file."""
 
     @staticmethod
+    def _export_save_options(export_options: dict[str, Any]) -> dict[str, Any]:
+        """Translate the manifest's compression choice into PyMuPDF save options."""
+        compressed = bool(export_options.get("optimize", True))
+        return {
+            "garbage": 4 if compressed else 0,
+            "deflate": compressed,
+            "clean": False,
+        }
+
+    @staticmethod
     def fingerprint(path: Path) -> str:
         digest = hashlib.sha256()
         with path.open("rb") as source:
@@ -76,10 +86,16 @@ class PDFEditorProcessor:
             pages: list[dict[str, Any]] = []
             forms: list[dict[str, Any]] = []
             signatures: list[dict[str, Any]] = []
+            font_names: set[str] = set()
+            image_count = 0
+            text_block_count = 0
             for page_index, page in enumerate(document):
                 text_blocks: list[dict[str, Any]] = []
                 extracted = page.get_text("dict")
                 for block in extracted.get("blocks", []):
+                    if block.get("type") == 1:
+                        image_count += 1
+                        continue
                     if block.get("type") != 0:
                         continue
                     for line in block.get("lines", []):
@@ -87,6 +103,8 @@ class PDFEditorProcessor:
                             text = str(span.get("text", ""))
                             if not text.strip():
                                 continue
+                            font_names.add(str(span.get("font") or "Helvetica"))
+                            text_block_count += 1
                             x0, y0, x1, y1 = span["bbox"]
                             text_blocks.append(
                                 {
@@ -153,6 +171,9 @@ class PDFEditorProcessor:
                 "size": input_path.stat().st_size,
                 "fingerprint": self.fingerprint(input_path),
                 "page_count": document.page_count,
+                "fonts": sorted(font_names, key=str.casefold),
+                "image_count": image_count,
+                "text_block_count": text_block_count,
                 "pages": pages,
                 "forms": forms,
                 "signatures": signatures,
@@ -284,12 +305,12 @@ class PDFEditorProcessor:
                 page = result_document[page_index]
                 replacements: list[dict[str, Any]] = []
                 for item in page_objects:
-                    if item.get("type") not in {"redaction", "replace_text"}:
+                    if item.get("type") not in {"redaction", "edit_text", "replace_text"}:
                         continue
                     rect = _page_rect(page, item)
                     style = item.get("style") or {}
                     page.add_redact_annot(rect, fill=_hex_color(style.get("fill"), (1, 1, 1)), cross_out=False)
-                    if item.get("type") == "replace_text":
+                    if item.get("type") in {"edit_text", "replace_text"}:
                         replacements.append(item)
                 if replacements or any(item.get("type") == "redaction" for item in page_objects):
                     page.apply_redactions()
@@ -311,12 +332,11 @@ class PDFEditorProcessor:
             token.raise_if_cancelled()
             result_document.save(
                 str(temporary_path),
-                garbage=4,
-                deflate=True,
                 # PyMuPDF's content-stream cleaner can discard the visual
                 # appearance of content inserted after a redaction. Garbage
-                # collection and deflate remain safe optimizations here.
-                clean=False,
+                # collection and deflate are applied only when compression is
+                # selected in the export dialog.
+                **self._export_save_options(export_options),
             )
             result_document.close()
             result_document = None
@@ -366,7 +386,7 @@ class PDFEditorProcessor:
         opacity = min(1.0, max(0.0, float(style.get("opacity", 1))))
         width = max(0.25, float(style.get("stroke_width", 1.5)))
 
-        if item_type in {"text", "replace_text", "stamp"}:
+        if item_type in {"text", "edit_text", "replace_text", "stamp"}:
             text = str(payload.get("text", ""))
             font_size = max(4.0, float(style.get("font_size", 14)))
             alignments = {"left": fitz.TEXT_ALIGN_LEFT, "center": fitz.TEXT_ALIGN_CENTER, "right": fitz.TEXT_ALIGN_RIGHT}

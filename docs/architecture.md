@@ -9,7 +9,7 @@ OperationService  -> valida solicitudes y coordina salidas
        |
 OperationRegistry -> catálogo, categorías y compatibilidad
        |
-PDFProcessor | ImageProcessor | AudioProcessor
+PDFProcessor | ImageProcessor | AudioProcessor | VideoDownloader
        |
 OutputManager + dependencias locales (pypdf, Pillow, Whisper...)
 ```
@@ -28,4 +28,5 @@ Las operaciones deben recibir `Path`, devolver `Path` o datos serializables y la
 
 - La instalación base incluye PDF, imágenes y GUI.
 - Audio se instala como extra (`pip install -e ".[audio]"`) porque Whisper requiere más espacio y FFmpeg es un ejecutable externo.
+- La descarga de videos usa `yt-dlp` como extra (`pip install -e ".[youtube]"`); FFmpeg permite combinar las pistas de mayor calidad.
 - El instalador de Windows vive en `packaging/windows/`; el flujo de desarrollo ejecuta directamente el código del checkout.

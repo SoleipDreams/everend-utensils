@@ -66,8 +66,8 @@ if errorlevel 1 if not exist "%APP_ROOT%resources\ffmpeg\ffmpeg.exe" (
     goto :error
 )
 
-echo Verificando dependencias de audio...
-call "%SHORT_DRIVE%\.venv\Scripts\python.exe" -c "import whisper, pydub, pyperclip"
+echo Verificando dependencias de audio y YouTube...
+call "%SHORT_DRIVE%\.venv\Scripts\python.exe" -c "import whisper, pydub, pyperclip, yt_dlp"
 if errorlevel 1 goto :error
 
 subst %SHORT_DRIVE% /d

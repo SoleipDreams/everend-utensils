@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from PIL import Image
+
 from src.bridge.cli import BridgeServer
 from src.bridge.protocol import list_image_formats, list_tools, validate_files
 
@@ -15,12 +17,16 @@ class BridgeProtocolTests(unittest.TestCase):
     def test_list_tools_exposes_complete_catalog(self):
         tools = list_tools()
         operation_ids = {tool["operation_id"] for tool in tools}
-        self.assertEqual(len(tools), 15)
+        self.assertEqual(len(tools), 17)
         self.assertIn("pdf_editor", operation_ids)
         editor = next(tool for tool in tools if tool["operation_id"] == "pdf_editor")
         self.assertEqual(editor["execution_mode"], "editor")
         self.assertIn("resize_image", operation_ids)
+        self.assertIn("enhance_image", operation_ids)
         self.assertIn("audio_to_text", operation_ids)
+        youtube = next(tool for tool in tools if tool["operation_id"] == "youtube_download")
+        self.assertEqual(youtube["min_files"], 0)
+        self.assertIn("url", youtube["parameters"])
 
     def test_validate_files_accepts_supported_input_without_existence_check(self):
         result = validate_files("resize_image", [Path("image.png")], check_exists=False)
@@ -42,6 +48,23 @@ class BridgeProtocolTests(unittest.TestCase):
             result = validate_files("resize_image", [Path(directory) / "missing.png"])
         self.assertFalse(result["valid"])
         self.assertIn("No se encontró", result["reason"])
+
+    def test_preview_image_returns_original_dimensions_and_data_uri(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "sample.png"
+            Image.new("RGB", (1800, 1200), "#127d98").save(image_path)
+            output = io.StringIO()
+            server = BridgeServer()
+            server._protocol_stdout = output
+
+            server.handle({"id": "image-preview", "command": "preview_image", "input_file": str(image_path)})
+
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["type"], "result")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["preview"]["width"], 1800)
+        self.assertEqual(result["preview"]["height"], 1200)
+        self.assertTrue(result["preview"]["data_uri"].startswith("data:image/jpeg;base64,"))
 
     def test_audio_dependency_response_keeps_the_request_id(self):
         output = io.StringIO()

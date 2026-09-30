@@ -21,7 +21,7 @@ export type PdfPageDescriptor = {
 
 export type PdfObjectType =
   | "text"
-  | "replace_text"
+  | "edit_text"
   | "image"
   | "signature_visual"
   | "ink"
@@ -76,6 +76,9 @@ export type PdfInspection = {
   size: number;
   fingerprint: string;
   page_count: number;
+  fonts: string[];
+  image_count: number;
+  text_block_count: number;
   pages: PdfPageDescriptor[];
   forms: Array<Record<string, unknown>>;
   signatures: Array<{ field_name: string; page_index: number; signed: boolean }>;

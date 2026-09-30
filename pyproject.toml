@@ -30,7 +30,6 @@ dependencies = [
     "pdf2docx>=0.5.6",
     "pyHanko>=0.35.0,<0.36.0",
     "Pillow>=10.1.0",
-    "opencv-python>=4.8.0",
     "img2pdf>=0.5.0",
 ]
 
@@ -41,6 +40,9 @@ audio = [
     "audioop-lts>=0.2.2; python_version >= \"3.13\"",
     "pyperclip>=1.8.2",
     "imageio-ffmpeg>=0.5.1",
+]
+youtube = [
+    "yt-dlp>=2024.12.13",
 ]
 dev = [
     "pytest>=8.0.0",
@@ -53,6 +55,7 @@ all = [
     "audioop-lts>=0.2.2; python_version >= \"3.13\"",
     "pyperclip>=1.8.2",
     "imageio-ffmpeg>=0.5.1",
+    "yt-dlp>=2024.12.13",
     "pytest>=8.0.0",
     "pytest-qt>=4.4.0",
     "pyinstaller>=6.0.0",

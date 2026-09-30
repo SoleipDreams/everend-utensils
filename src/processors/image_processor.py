@@ -3,10 +3,8 @@ Procesador de operaciones con imágenes.
 Incluye: redimensionar, comprimir, convertir formatos, recortar, PDF a imagen.
 """
 from pathlib import Path
-from typing import List, Tuple, Optional
+from typing import Callable, List, Tuple, Optional
 from PIL import Image, ImageFilter, ImageEnhance
-import cv2
-import numpy as np
 
 
 class ImageProcessor:
@@ -54,6 +52,27 @@ class ImageProcessor:
                 {'format': 'WEBP', 'extension': '.webp', 'label': 'WEBP (.webp)'},
                 {'format': 'BMP', 'extension': '.bmp', 'label': 'BMP (.bmp)'},
             ]
+
+    @staticmethod
+    def enhance_image(
+        input_path: Path,
+        output_path: Path,
+        scale: int = 4,
+        tile_size: int = 256,
+        progress_callback: Optional[Callable[[int], None]] = None,
+        cancellation_checker: Optional[Callable[[], bool]] = None,
+    ) -> Path:
+        """Mejora una imagen con Real-ESRGAN cargando la IA bajo demanda."""
+        from .realesrgan_processor import RealESRGANProcessor
+
+        return RealESRGANProcessor.enhance_image(
+            input_path,
+            output_path,
+            scale=scale,
+            tile_size=tile_size,
+            progress_callback=progress_callback,
+            cancellation_checker=cancellation_checker,
+        )
     
     @staticmethod
     def resize_image(input_path: Path, output_path: Path, 

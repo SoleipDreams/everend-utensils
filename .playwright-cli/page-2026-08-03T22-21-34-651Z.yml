@@ -1,0 +1,27 @@
+- main [ref=e3]:
+  - status "Loading Everend Utensils" [ref=e4]:
+    - generic [ref=e5]:
+      - paragraph [ref=e8]: EVEREND UTENSILS
+      - paragraph [ref=e9]: Preparing your workspace
+  - generic [ref=e12]:
+    - button "Project links" [ref=e13] [cursor=pointer]:
+      - generic [ref=e15]:
+        - generic [ref=e16]: EVEREND
+        - generic [ref=e17]: Utensils
+    - generic [ref=e18]:
+      - generic "Work mode" [ref=e19]:
+        - button "Automatic" [ref=e20] [cursor=pointer]
+        - button "Guided" [ref=e23] [cursor=pointer]
+      - generic [ref=e26]: Engine unavailable
+      - button "Settings" [ref=e28] [cursor=pointer]
+  - generic [ref=e33]:
+    - generic [ref=e34]:
+      - generic [ref=e37]: This view must be opened from Tauri to connect to the Python engine.
+      - button "Dismiss" [ref=e38] [cursor=pointer]
+    - generic [ref=e39]:
+      - generic [ref=e42]:
+        - paragraph [ref=e43]: ENGINE UNAVAILABLE
+        - heading "We won't show incomplete tools." [level=2] [ref=e44]
+        - paragraph [ref=e45]: Review the diagnostics, fix the reported issue, and try connecting again.
+      - button "Retry" [ref=e46] [cursor=pointer]
+  - generic [ref=e50]: The flow will activate once the engine connects.

@@ -103,11 +103,11 @@ export function createObject(
     id: crypto.randomUUID(),
     page_id: pageId,
     type,
-    bounds: { x: 72, y: 72, width: 180, height: type === "text" || type === "replace_text" ? 44 : 100 },
+    bounds: { x: 72, y: 72, width: 180, height: type === "text" || type === "edit_text" ? 44 : 100 },
     rotation: 0,
     z_index: zIndex,
     style: { color: "#172033", fill: "#ffffff", opacity: 1, stroke_width: 2, font_size: 14, align: "left" },
-    payload: type === "text" || type === "replace_text" ? { text: type === "text" ? "Nuevo texto" : "Texto reemplazado" } : {},
+    payload: type === "text" || type === "edit_text" ? { text: type === "text" ? "Nuevo texto" : "Editar texto" } : {},
     ...overrides,
   };
 }
