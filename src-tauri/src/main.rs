@@ -16,13 +16,25 @@ use std::io::Read;
 use std::time::Instant;
 
 use serde_json::{json, Value};
-use tauri::{ipc::Response as IpcResponse, AppHandle, Emitter, State};
+use tauri::{
+    ipc::Response as IpcResponse,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::TrayIconBuilder,
+    AppHandle, Emitter, Manager, State, WindowEvent,
+};
 
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(300);
 const EXPECTED_TOOL_COUNT: usize = 15;
 
 #[derive(Default)]
 struct AuthorizedPdfPaths(Mutex<HashSet<PathBuf>>);
+
+#[derive(serde::Serialize)]
+struct StartupStatus {
+    supported: bool,
+    enabled: bool,
+    explanation: Option<String>,
+}
 
 #[derive(Default)]
 struct PersistentBridge(Mutex<Option<PersistentBridgeRuntime>>);
@@ -585,6 +597,51 @@ fn open_path(path: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn open_file(path: String) -> Result<(), String> {
+    let path = Path::new(&path);
+    if !path.is_file() {
+        return Err(format!("No existe el archivo: {}", path.display()));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                wide_path.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize <= 32 {
+            return Err(format!("No se pudo abrir el archivo: {}", path.display()));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    Command::new("open")
+        .arg(path)
+        .spawn()
+        .map_err(|error| format!("No se pudo abrir el archivo: {error}"))?;
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map_err(|error| format!("No se pudo abrir el archivo: {error}"))?;
+
+    Ok(())
+}
+
 fn canonical_pdf(path: &str) -> Result<PathBuf, String> {
     let candidate = PathBuf::from(path);
     if candidate
@@ -677,11 +734,129 @@ fn open_external(url: String) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn startup_registry_status() -> Result<bool, String> {
+    const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    let output = Command::new("reg.exe")
+        .args(["query", RUN_KEY, "/v", "EverendUtensils"])
+        .output()
+        .map_err(|error| format!("No se pudo consultar el inicio de Windows: {error}"))?;
+    Ok(output.status.success())
+}
+
+#[tauri::command]
+fn get_startup_status() -> StartupStatus {
+    if cfg!(debug_assertions) {
+        return StartupStatus {
+            supported: false,
+            enabled: false,
+            explanation: Some("El inicio con Windows se configura en la aplicación instalada.".to_string()),
+        };
+    }
+
+    #[cfg(windows)]
+    {
+        match startup_registry_status() {
+            Ok(enabled) => StartupStatus { supported: true, enabled, explanation: None },
+            Err(error) => StartupStatus { supported: false, enabled: false, explanation: Some(error) },
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        StartupStatus {
+            supported: false,
+            enabled: false,
+            explanation: Some("El inicio automático está disponible para Windows.".to_string()),
+        }
+    }
+}
+
+#[tauri::command]
+fn set_startup_enabled(enabled: bool) -> Result<StartupStatus, String> {
+    if cfg!(debug_assertions) {
+        return Err("El inicio con Windows se configura en la aplicación instalada.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let executable = std::env::current_exe()
+                .map_err(|error| format!("No se pudo localizar Everend Utensils: {error}"))?;
+            let value = format!("\"{}\" --minimized", executable.display());
+            let output = Command::new("reg.exe")
+                .args(["add", RUN_KEY, "/v", "EverendUtensils", "/t", "REG_SZ", "/d", &value, "/f"])
+                .output()
+                .map_err(|error| format!("No se pudo activar el inicio con Windows: {error}"))?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+            }
+        } else if startup_registry_status()? {
+            let output = Command::new("reg.exe")
+                .args(["delete", RUN_KEY, "/v", "EverendUtensils", "/f"])
+                .output()
+                .map_err(|error| format!("No se pudo desactivar el inicio con Windows: {error}"))?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+            }
+        }
+        let enabled = startup_registry_status()?;
+        Ok(StartupStatus { supported: true, enabled, explanation: None })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err("El inicio automático está disponible para Windows.".to_string())
+    }
+}
+
+fn install_system_tray(app: &tauri::App) -> tauri::Result<()> {
+    let open_item = MenuItem::with_id(app, "open", "Abrir Everend Utensils", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let exit_item = MenuItem::with_id(app, "exit", "Salir", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open_item, &separator, &exit_item])?;
+    let mut tray = TrayIconBuilder::with_id("everend-utensils-tray")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .tooltip("Everend Utensils")
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            "exit" => app.exit(0),
+            _ => {}
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(PersistentBridge::default())
         .manage(AuthorizedPdfPaths::default())
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            install_system_tray(app)?;
+            if std::env::args().any(|argument| argument == "--minimized") {
+                if let Some(window) = app.get_webview_window("main") {
+                    window.hide()?;
+                }
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             bridge_request,
             engine_diagnostics,
@@ -690,7 +865,10 @@ fn main() {
             authorize_pdf_path,
             read_pdf_bytes,
             open_path,
-            open_external
+            open_file,
+            open_external,
+            get_startup_status,
+            set_startup_enabled
         ])
         .run(tauri::generate_context!())
         .expect("error while running Everend Utensils");

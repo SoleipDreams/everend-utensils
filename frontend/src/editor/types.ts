@@ -10,12 +10,19 @@ export type PdfPageDescriptor = {
   height: number;
   rotation: number;
   crop?: PdfBounds;
+  image_blocks?: Array<{ id: string; bounds: PdfBounds }>;
   text_blocks?: Array<{
     text: string;
     bounds: PdfBounds;
     font: string;
+    font_xref?: number | null;
+    ascender?: number | null;
+    descender?: number | null;
     size: number;
     color: number;
+    paragraph_id?: number;
+    origin?: [number, number];
+    flags?: number;
   }>;
 };
 
@@ -50,7 +57,7 @@ export type PdfEditorObject = {
     stroke_width?: number;
     font_size?: number;
     font_name?: string;
-    align?: "left" | "center" | "right";
+    align?: "left" | "center" | "right" | "justify";
     filled?: boolean;
   };
   payload: Record<string, unknown>;
@@ -96,6 +103,7 @@ export type DocumentEditManifestV1 = {
   document_operations: PdfDocumentOperations;
   export_options: {
     optimize: boolean;
+    allow_font_fallback?: boolean;
     flatten_annotations: boolean;
     flatten_forms: boolean;
     post_actions: Array<"images" | "word" | "text" | "embedded_images">;

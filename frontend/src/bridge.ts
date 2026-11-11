@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { BridgeResponse, EngineDiagnostics, Tool } from "./types";
 
+export type StartupStatus = { supported: boolean; enabled: boolean; explanation?: string | null };
+
 export function createRequestId(command: string): string {
   return `${command}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -19,12 +21,28 @@ export async function engineDiagnostics(): Promise<EngineDiagnostics> {
   return invoke<EngineDiagnostics>("engine_diagnostics");
 }
 
+export async function getStartupStatus(): Promise<StartupStatus> {
+  return invoke<StartupStatus>("get_startup_status");
+}
+
+export async function setStartupEnabled(enabled: boolean): Promise<StartupStatus> {
+  return invoke<StartupStatus>("set_startup_enabled", { enabled });
+}
+
 export async function audioDependencies(): Promise<BridgeResponse> {
   return requestBridge("audio_dependencies");
 }
 
 export async function installAudioDependencies(): Promise<BridgeResponse> {
   return requestBridge("install_audio_dependencies");
+}
+
+export async function videoDependencies(): Promise<BridgeResponse> {
+  return requestBridge("video_dependencies");
+}
+
+export async function installVideoDependencies(): Promise<BridgeResponse> {
+  return requestBridge("install_video_dependencies");
 }
 
 export async function startOperation(
@@ -50,6 +68,10 @@ export async function cancelOperation(requestId: string): Promise<BridgeResponse
 
 export async function openPath(path: string): Promise<void> {
   await invoke("open_path", { path });
+}
+
+export async function openFile(path: string): Promise<void> {
+  await invoke("open_file", { path });
 }
 
 export async function authorizePdfPath(path: string): Promise<string> {

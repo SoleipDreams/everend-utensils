@@ -5,9 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "everend-utensils"
 version = "0.1.0"
-description = "Suite de herramientas de escritorio para documentos, imágenes y audio."
+description = "Suite de herramientas de escritorio para documentos, imágenes, audio y video."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = {file = "LICENSE"}
 authors = [{name = "SoleipDreams contributors"}]
 keywords = ["pdf", "images", "audio", "desktop", "pyside6", "open-source"]
@@ -25,12 +25,13 @@ classifiers = [
 dependencies = [
     "PySide6>=6.6.0",
     "pypdf>=3.17.0",
-    "PyMuPDF>=1.23.0",
+    "PyMuPDF>=1.24.0",
     "reportlab>=4.0.0",
     "pdf2docx>=0.5.6",
     "pyHanko>=0.35.0,<0.36.0",
     "Pillow>=10.1.0",
     "img2pdf>=0.5.0",
+    "mcp>=2.2.0,<3.0.0",
 ]
 
 [project.optional-dependencies]
@@ -43,6 +44,9 @@ audio = [
 ]
 youtube = [
     "yt-dlp>=2024.12.13",
+]
+video = [
+    "imageio-ffmpeg>=0.5.1",
 ]
 dev = [
     "pytest>=8.0.0",
@@ -82,7 +86,7 @@ pythonpath = ["."]
 
 [tool.ruff]
 line-length = 120
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I"]

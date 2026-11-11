@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -13,6 +13,9 @@ import { authorizePdfPath, cancelOperation, createRequestId, openPath, readPdfBy
 import type { BridgeEvent } from "../types";
 import type { Language } from "../i18n";
 import { PDFCanvas } from "./PDFCanvas";
+import { RichTextEditor, RichTextPreview } from "./RichTextEditor";
+import { groupTextLines, paragraphAlignment } from "./textLayout";
+import { localDraftKey, refreshDraftInspection, saveLocalPdfDraft } from "./drafts";
 import { createHistory, createObject, historyReducer } from "./store";
 import type { DocumentEditManifestV1, PdfBounds, PdfEditorDocument, PdfEditorObject, PdfInspection, PdfObjectType, PdfPageDescriptor } from "./types";
 import "./editor.css";
@@ -24,7 +27,7 @@ const labels = {
   es: {
     title: "Editor PDF", back: "Volver", loading: "Preparando el documento...", password: "Este PDF esta protegido",
     passwordHint: "Introduce la contrasena para abrirlo. No se guardara.", open: "Abrir", wrongPassword: "No se pudo abrir el PDF.",
-    pages: "Paginas", properties: "Propiedades", document: "Documento", overview: "Resumen del documento", overviewDescription: "Consulta la estructura del PDF antes de empezar a editarlo.", saveAs: "Guardar como", exported: "PDF exportado",
+    pages: "Paginas", properties: "Propiedades", document: "Documento", overview: "Resumen del documento", overviewDescription: "Consulta la estructura del PDF antes de empezar a editarlo.", saveAs: "Guardar como", saveProgress: "Guardar progreso", progressSaved: "Progreso guardado", exported: "PDF exportado",
     select: "Seleccionar", text: "Texto", edit: "Editar texto", image: "Imagen", signature: "Firma visual", ink: "Lapiz",
     highlight: "Resaltar", underline: "Subrayar", strikeout: "Tachar", rectangle: "Rectangulo", ellipse: "Elipse", line: "Linea",
     arrow: "Flecha", note: "Nota", link: "Enlace", redact: "Redactar", stamp: "Sello", form: "Formulario",
@@ -39,7 +42,7 @@ const labels = {
   en: {
     title: "PDF Editor", back: "Back", loading: "Preparing document...", password: "This PDF is protected",
     passwordHint: "Enter its password. It will not be stored.", open: "Open", wrongPassword: "The PDF could not be opened.",
-    pages: "Pages", properties: "Properties", document: "Document", overview: "Document overview", overviewDescription: "Review the PDF structure before you start editing it.", saveAs: "Save as", exported: "PDF exported",
+    pages: "Pages", properties: "Properties", document: "Document", overview: "Document overview", overviewDescription: "Review the PDF structure before you start editing it.", saveAs: "Save as", saveProgress: "Save progress", progressSaved: "Progress saved", exported: "PDF exported",
     select: "Select", text: "Text", edit: "Edit text", image: "Image", signature: "Visual signature", ink: "Pen",
     highlight: "Highlight", underline: "Underline", strikeout: "Strike out", rectangle: "Rectangle", ellipse: "Ellipse", line: "Line",
     arrow: "Arrow", note: "Note", link: "Link", redact: "Redact", stamp: "Stamp", form: "Form field",
@@ -53,10 +56,33 @@ const labels = {
   },
 };
 
+function pdfFontName(font: string, flags: number) {
+  const bold = Boolean(flags & 16) || /bold/i.test(font);
+  const italic = Boolean(flags & 2) || /italic|oblique/i.test(font);
+  const family = (flags & 8) || /courier|mono/i.test(font) ? "cour" : (flags & 4) || /times|serif/i.test(font) ? "ti" : "helv";
+  if (family === "ti") return bold ? (italic ? "tibi" : "tibo") : (italic ? "tiit" : "tiro");
+  if (family === "cour") return bold ? (italic ? "cobi" : "cobo") : (italic ? "coit" : "cour");
+  return bold ? (italic ? "hebi" : "hebo") : (italic ? "heit" : "helv");
+}
+function previewTextStyle(item: PdfEditorObject, zoom: number) {
+  const fontName = item.style.font_name || "helv";
+  const family = fontName.startsWith("ti") ? "Times New Roman" : fontName.startsWith("co") ? "Courier New" : "Arial";
+  const bold = /bo|bi$/.test(fontName);
+  const italic = /it|bi$/.test(fontName);
+  const size = item.style.font_size || 14;
+  const canvas = window.document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (ctx) ctx.font = `${italic ? "italic " : ""}${bold ? "bold " : ""}${size}px "${family}"`;
+  const original = String(item.payload.original_text || "");
+  const originalBounds = item.payload.original_bounds as PdfBounds[] | undefined;
+  const measured = ctx && !original.includes("\n") ? ctx.measureText(original).width : 0;
+  const scale = measured && originalBounds?.length === 1 ? originalBounds[0].width / measured : 1;
+  return { fontSize: size * zoom, fontFamily: family, fontWeight: bold ? 700 : 400, fontStyle: italic ? "italic" : "normal", transform: `scaleX(${scale})`, transformOrigin: "top left", lineHeight: 1, whiteSpace: original.includes("\n") ? "pre-wrap" as const : "pre" as const };
+}
+
 function copyFor(language: Language) { return language === "es" ? labels.es : labels.en; }
 function fileName(path: string) { return path.split(/[\\/]/).pop() || path; }
 function uniqueId(prefix: string) { return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; }
-
 function initialDocument(inspection: PdfInspection): PdfEditorDocument {
   const fieldType = (value: unknown) => {
     const type = String(value || "").toLowerCase();
@@ -92,7 +118,7 @@ function initialDocument(inspection: PdfInspection): PdfEditorDocument {
   };
 }
 
-function toManifest(inspection: PdfInspection, document: PdfEditorDocument, options: { optimize: boolean; flattenForms: boolean; flattenAnnotations: boolean; postActions: DocumentEditManifestV1["export_options"]["post_actions"] }): DocumentEditManifestV1 {
+function toManifest(inspection: PdfInspection, document: PdfEditorDocument, options: { optimize: boolean; flattenForms: boolean; flattenAnnotations: boolean; postActions: DocumentEditManifestV1["export_options"]["post_actions"]; allowFontFallback?: boolean }): DocumentEditManifestV1 {
   return {
     schema_version: 1,
     source: { path: inspection.path, fingerprint: inspection.fingerprint },
@@ -104,6 +130,7 @@ function toManifest(inspection: PdfInspection, document: PdfEditorDocument, opti
       flatten_forms: options.flattenForms,
       flatten_annotations: options.flattenAnnotations,
       post_actions: options.postActions,
+      allow_font_fallback: Boolean(options.allowFontFallback),
     },
   };
 }
@@ -128,6 +155,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   const [exportProgress, setExportProgress] = useState(0);
   const [outputPath, setOutputPath] = useState<string | null>(null);
   const [optimize, setOptimize] = useState(true);
+  const [allowFontFallback, setAllowFontFallback] = useState(false);
   const [flattenForms, setFlattenForms] = useState(false);
   const [flattenAnnotations, setFlattenAnnotations] = useState(false);
   const [signEnabled, setSignEnabled] = useState(false);
@@ -136,6 +164,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   const [tsaUrl, setTsaUrl] = useState("");
   const [visibleSignature, setVisibleSignature] = useState(true);
   const [postActions, setPostActions] = useState<DocumentEditManifestV1["export_options"]["post_actions"]>([]);
+  const workspaceRef = useRef<HTMLElement>(null);
   const passwordCallback = useRef<((password: string) => void) | null>(null);
   const passwordRef = useRef("");
   const activeExportId = useRef<string | null>(null);
@@ -145,11 +174,31 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   const copiedObject = useRef<PdfEditorObject | null>(null);
   const [draftBounds, setDraftBounds] = useState<Record<string, PdfBounds>>({});
   const inkPoints = useRef<Array<[number, number]>>([]);
+  const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const editClickPoint = useRef<{ x: number; y: number } | null>(null);
   const [draftInk, setDraftInk] = useState<Array<[number, number]>>([]);
 
   const document = history.present;
   const activePage = document.pages.find((page) => page.id === activePageId) || document.pages[0];
   const selectedObject = document.objects.find((item) => item.id === selectedIds[0]);
+  const [hoveredParagraphId, setHoveredParagraphId] = useState<number | null>(null);
+  const [hoveredImageId, setHoveredImageId] = useState<string | null>(null);
+  const paragraphRegions = useMemo(() => {
+    const groups = new Map<number, { bounds: PdfBounds; block: NonNullable<PdfPageDescriptor["text_blocks"]>[number] }>();
+    for (const [index, block] of (activePage?.text_blocks || []).entries()) {
+      const id = block.paragraph_id ?? -(index + 2);
+      const previous = groups.get(id);
+      if (!previous) groups.set(id, { bounds: { ...block.bounds }, block });
+      else {
+        const x = Math.min(previous.bounds.x, block.bounds.x);
+        const y = Math.min(previous.bounds.y, block.bounds.y);
+        const right = Math.max(previous.bounds.x + previous.bounds.width, block.bounds.x + block.bounds.width);
+        const bottom = Math.max(previous.bounds.y + previous.bounds.height, block.bounds.y + block.bounds.height);
+        groups.set(id, { ...previous, bounds: { x, y, width: right - x, height: bottom - y } });
+      }
+    }
+    return [...groups].map(([id, region]) => ({ id, ...region }));
+  }, [activePage]);
   const hasExistingSignatures = inspection?.signatures.some((signature) => signature.signed) ?? false;
   const isDirty = inspection ? JSON.stringify(document) !== savedSnapshot.current : false;
 
@@ -175,12 +224,22 @@ export default function PDFEditor({ path, language, onClose }: Props) {
         if (!response.ok || !response.document) throw new Error(String(response.reason || c.wrongPassword));
         const details = response.document as unknown as PdfInspection;
         const initial = initialDocument(details);
+        let restored = initial;
+        try {
+          const draft = window.localStorage.getItem(localDraftKey(details.path, details.fingerprint));
+          if (draft) {
+            const parsed = JSON.parse(draft) as { document?: PdfEditorDocument };
+            if (parsed.document && Array.isArray(parsed.document.pages) && Array.isArray(parsed.document.objects)) {
+              restored = refreshDraftInspection(parsed.document, initial, details.path);
+            }
+          }
+        } catch { /* Ignore unavailable or invalid local drafts. */ }
         setPdfDocument(pdf);
         setInspection(details);
-        dispatch({ type: "reset", document: initial });
-        setActivePageId(initial.pages[0]?.id || "");
-        setSelectedPageIds(initial.pages[0] ? [initial.pages[0].id] : []);
-        savedSnapshot.current = JSON.stringify(initial);
+        dispatch({ type: "reset", document: restored });
+        setActivePageId(restored.pages[0]?.id || "");
+        setSelectedPageIds(restored.pages[0] ? [restored.pages[0].id] : []);
+        savedSnapshot.current = JSON.stringify(restored);
         setPasswordNeeded(false);
       } catch (reason) {
         if (!disposed) setError(reason instanceof Error ? reason.message : c.wrongPassword);
@@ -193,6 +252,19 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   // The PDF should only be opened again when its path changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
+
+  useEffect(() => {
+    const workspace = workspaceRef.current;
+    if (!workspace) return;
+    const handleWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      if (event.deltaY === 0) return;
+      setZoom((value) => Math.min(2.5, Math.max(0.35, value * (event.deltaY < 0 ? 1.1 : 1 / 1.1))));
+    };
+    workspace.addEventListener("wheel", handleWheel, { passive: false });
+    return () => workspace.removeEventListener("wheel", handleWheel);
+  }, [pdfDocument, inspection, passwordNeeded, loading]);
 
   useEffect(() => {
     const closeHandler = (event: BeforeUnloadEvent) => {
@@ -218,7 +290,13 @@ export default function PDFEditor({ path, language, onClose }: Props) {
         setExporting(false);
         setExportOpen(false);
         setOutputPath(payload.output_files?.[0] || null);
-        if (activeExportPurpose.current === "document") savedSnapshot.current = JSON.stringify(document);
+        if (activeExportPurpose.current === "document") {
+          savedSnapshot.current = JSON.stringify(document);
+          if (inspection) {
+            try { saveLocalPdfDraft(inspection.path, inspection.fingerprint, document); }
+            catch { /* A successful PDF export remains successful if local storage is full. */ }
+          }
+        }
       }
     }).then((cleanup) => { unlisten = cleanup; });
     return () => unlisten?.();
@@ -227,7 +305,8 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement;
-      if (target.matches("input, textarea, select")) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); saveLocalProgress(); return; }
+      if (target.matches("input, textarea, select") || target.isContentEditable || target.closest('[contenteditable="true"]')) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") { event.preventDefault(); dispatch({ type: event.shiftKey ? "redo" : "undo" }); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") { event.preventDefault(); dispatch({ type: "redo" }); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c" && selectedObject) { event.preventDefault(); copiedObject.current = selectedObject; }
@@ -242,10 +321,21 @@ export default function PDFEditor({ path, language, onClose }: Props) {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activePageId, document.objects.length, selectedIds, selectedObject]);
+  }, [activePageId, document.objects.length, selectedIds, selectedObject, document, inspection]);
+
+  function saveLocalProgress() {
+    if (!inspection) return;
+    try {
+      saveLocalPdfDraft(inspection.path, inspection.fingerprint, document);
+      savedSnapshot.current = JSON.stringify(document);
+      setError(null);
+    } catch {
+      setError(language === "es" ? "No se pudo guardar el progreso local. Puede faltar espacio de almacenamiento." : "Could not save local progress. Storage may be full.");
+    }
+  }
 
   const closeEditor = useCallback(() => {
-    if (!isDirty || window.confirm(language === "es" ? "Hay cambios sin guardar. ¿Salir del editor?" : "There are unsaved changes. Leave the editor?")) onClose();
+    if (!isDirty || window.confirm(language === "es" ? "Hay cambios sin guardar localmente. ¿Salir del editor?" : "There are changes not saved locally. Leave the editor?")) onClose();
   }, [isDirty, language, onClose]);
 
   function submitPassword() {
@@ -263,7 +353,8 @@ export default function PDFEditor({ path, language, onClose }: Props) {
     const object = createObject(activePage.id, type, document.objects.length + 1, overrides);
     dispatch({ type: "mutate", mutation: { type: "add-object", object } });
     setSelectedIds([object.id]);
-    setActiveTool("select");
+    if (type === "edit_text") setEditingTextId(object.id);
+    else setActiveTool("select");
   }
 
   async function addImage(type: "image" | "signature_visual") {
@@ -272,7 +363,11 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   }
 
   function handlePagePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!activePage || event.target !== event.currentTarget) return;
+    if (!activePage) return;
+    if (event.target !== event.currentTarget) {
+      if ((event.target as HTMLElement).closest(".text-hit-area, .image-hit-area")) event.stopPropagation();
+      return;
+    }
     const rect = event.currentTarget.getBoundingClientRect();
     const x = (event.clientX - rect.left) / zoom;
     const y = (event.clientY - rect.top) / zoom;
@@ -311,15 +406,32 @@ export default function PDFEditor({ path, language, onClose }: Props) {
     addObject("ink", { bounds: { x: 0, y: 0, width: activePage.width, height: activePage.height }, payload: { points } });
   }
 
-  function chooseTextBlock(page: PdfPageDescriptor, block: NonNullable<PdfPageDescriptor["text_blocks"]>[number]) {
-    if (!["edit_text", "highlight", "underline", "strikeout", "redaction"].includes(activeTool)) return;
-    const isEditText = activeTool === "edit_text";
-    addObject(activeTool as PdfObjectType, {
+  function chooseTextBlock(page: PdfPageDescriptor, block: NonNullable<PdfPageDescriptor["text_blocks"]>[number], paragraph = false) {
+    if (activeTool !== "select" && !["edit_text", "highlight", "underline", "strikeout", "redaction"].includes(activeTool)) return;
+    const isEditText = activeTool === "select" || activeTool === "edit_text";
+    const objectType: PdfObjectType = isEditText ? "edit_text" : activeTool as PdfObjectType;
+    const paragraphParts = paragraph && block.paragraph_id !== undefined
+      ? (page.text_blocks || []).filter((part) => part.paragraph_id === block.paragraph_id) : [block];
+    const lines = groupTextLines(paragraphParts);
+    const parts = lines.flat();
+    const x = Math.min(...parts.map((part) => part.bounds.x));
+    const y = Math.min(...parts.map((part) => part.bounds.y));
+    const right = Math.max(...parts.map((part) => part.bounds.x + part.bounds.width));
+    const bottom = Math.max(...parts.map((part) => part.bounds.y + part.bounds.height));
+    let text = "";
+    const runs = lines.flatMap((line, lineIndex) => line.map((part, partIndex) => {
+      const lineBreak = lineIndex > 0 && partIndex === 0;
+      const separator = lineBreak && text && !/\s$/.test(text) && !/^\s/.test(part.text) ? " " : "";
+      const runText = separator + part.text;
+      text += runText;
+      return { text: runText, font: part.font, font_xref: part.font_xref, size: part.size, color: part.color, flags: part.flags || 0, bounds: part.bounds, origin: part.origin, ascender: part.ascender, descender: part.descender };
+    }));
+    addObject(objectType, {
       page_id: page.id,
-      bounds: block.bounds,
-      payload: isEditText ? { text: block.text, original_text: block.text } : {},
+      bounds: { x, y, width: right - x, height: bottom - y },
+      payload: isEditText ? { text, original_text: text, runs, original_runs: runs, original_bounds: parts.map((part) => part.bounds), original_origin: parts.length === 1 ? block.origin : undefined } : {},
       style: isEditText
-        ? { color: "#172033", fill: "#ffffff", opacity: 1, font_size: block.size, font_name: "helv" }
+        ? { color: `#${block.color.toString(16).padStart(6, "0")}`, fill: "#ffffff", opacity: 1, font_size: block.size, font_name: pdfFontName(block.font, block.flags || 0), align: paragraphAlignment(parts) }
         : { color: "#e8b400", fill: activeTool === "redaction" ? "#000000" : "#fff38a", opacity: activeTool === "highlight" ? 0.45 : 1, font_size: block.size, font_name: "helv" },
     });
   }
@@ -500,7 +612,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
       reason: "Firmado con Everend Utensils",
     } : undefined;
     try {
-      const accepted = await startEditorExport(id, inspection.path, selected, toManifest(inspection, document, { optimize, flattenForms, flattenAnnotations, postActions }), password, signature);
+      const accepted = await startEditorExport(id, inspection.path, selected, toManifest(inspection, document, { optimize, flattenForms, flattenAnnotations, postActions, allowFontFallback }), password, signature);
       if (!accepted.ok) throw new Error(String(accepted.reason || "Could not start export"));
     } catch (reason) {
       setExporting(false);
@@ -520,12 +632,16 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   if (loading || !inspection || !pdfDocument || !activePage) return <section className="pdf-editor-shell pdf-editor-gate"><div className="editor-spinner" /><h2>{c.loading}</h2>{error && <p className="pdf-editor-error">{error}</p>}<button className="secondary-button" onClick={closeEditor}>{c.back}</button></section>;
 
   const sourcePageIndex = activePage.source_path === inspection.path ? activePage.source_index : undefined;
+  const fontSource = activePage.kind === "source" && activePage.source_index !== undefined
+    ? { path: activePage.source_path || inspection.path, pageIndex: activePage.source_index, password: activePage.source_path === inspection.path ? passwordRef.current : "", cacheKey: `${activePage.source_path || inspection.path}|${inspection.fingerprint}` }
+    : undefined;
   return <section className="pdf-editor-shell">
     <header className="pdf-editor-header">
       <div className="editor-document-title"><button className="icon-button" onClick={closeEditor} title={c.back}><ArrowLeft size={18} /></button><FileSignature size={21} /><span><strong>{c.title}</strong><small>{fileName(inspection.path)}{isDirty ? " *" : ""}</small></span></div>
-      <div className="editor-header-actions"><div className="editor-history"><button className="icon-button" onClick={() => dispatch({ type: "undo" })} disabled={!history.past.length} title={c.undo}><Undo2 size={17} /></button><button className="icon-button" onClick={() => dispatch({ type: "redo" })} disabled={!history.future.length} title={c.redo}><Redo2 size={17} /></button></div><div className="editor-save-actions">{outputPath && <button className="secondary-button compact" onClick={() => void openPath(outputPath)}><Download size={16} />{c.exported}</button>}<button className="primary-button compact" onClick={() => setExportOpen(true)}><Save size={17} />{c.saveAs}</button></div></div>
+      <div className="editor-header-actions"><div className="editor-history"><button className="icon-button" onClick={() => dispatch({ type: "undo" })} disabled={!history.past.length} title={c.undo}><Undo2 size={17} /></button><button className="icon-button" onClick={() => dispatch({ type: "redo" })} disabled={!history.future.length} title={c.redo}><Redo2 size={17} /></button></div><div className="editor-save-actions">{outputPath && <button className="secondary-button compact" onClick={() => void openPath(outputPath)}><Download size={16} />{c.exported}</button>}<button className="secondary-button compact" onClick={saveLocalProgress} title="Ctrl+S"><Save size={17} />{isDirty ? c.saveProgress : c.progressSaved}</button><button className="primary-button compact" onClick={() => setExportOpen(true)}><Save size={17} />{c.saveAs}</button></div></div>
     </header>
     {(hasExistingSignatures || inspection.has_xfa) && <div className="editor-warning">{hasExistingSignatures ? c.signedWarning : c.xfaWarning}</div>}
+    {(activeTool === "select" || activeTool === "edit_text") && <div className="editor-text-hint">{language === "es" ? "Haz clic en cualquier línea del párrafo para editarlo completo." : "Click any line in a paragraph to edit the whole paragraph."}</div>}
     {error && <div className="editor-error-banner"><span>{error}</span><button onClick={() => setError(null)}>×</button></div>}
     <nav className="pdf-editor-toolbar" aria-label="PDF tools">
       {toolbar.map(([id, Icon, title]) => <button key={id} className={activeTool === id ? "active" : ""} onClick={() => { if (id === "image" || id === "signature_visual") void addImage(id); else setActiveTool(id); }} title={title}><Icon size={18} /><span>{title}</span></button>)}
@@ -538,12 +654,17 @@ export default function PDFEditor({ path, language, onClose }: Props) {
         <div className="thumbnail-list">{document.pages.map((page, index) => <button key={page.id} draggable onDragStart={(event) => event.dataTransfer.setData("text/page-id", page.id)} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); dispatch({ type: "mutate", mutation: { type: "reorder-page", id: event.dataTransfer.getData("text/page-id"), targetIndex: index } }); }} className={`page-thumbnail ${activePageId === page.id ? "active" : ""} ${selectedPageIds.includes(page.id) ? "selected" : ""}`} onClick={(event) => selectPage(event, page.id)}>{page.source_path === inspection.path && page.source_index !== undefined ? <PDFCanvas document={pdfDocument} pageIndex={page.source_index} scale={0.16} /> : <div className="page-placeholder"><FileImage size={24} /></div>}<span>{index + 1}</span></button>)}</div>
         <div className="page-manage"><button title={c.rotate} onClick={rotateSelectedPages}><RotateCw size={16} /></button><button title={c.duplicate} onClick={duplicateSelectedPages}><Copy size={16} /></button><button title={c.delete} onClick={deleteSelectedPages}><Trash2 size={16} /></button></div>
       </aside>
-      <main className="pdf-page-workspace">
+      <main ref={workspaceRef} className="pdf-page-workspace" aria-label={activeTool === "select" || activeTool === "edit_text" ? (language === "es" ? "Haz clic en cualquier línea de un párrafo para editarlo completo" : "Click any line in a paragraph to edit the whole paragraph") : undefined}>
         <div className="page-stage" style={{ width: activePage.width * zoom, height: activePage.height * zoom, transform: `rotate(${activePage.rotation}deg)` }}>
           {sourcePageIndex !== undefined ? <PDFCanvas document={pdfDocument} pageIndex={sourcePageIndex} scale={zoom} rotation={0} /> : <div className="imported-page-preview"><FileImage size={42} /><span>{activePage.kind === "blank" ? c.blank : c.imagePage}</span></div>}
           <div className={`editor-overlay tool-${activeTool}`} onPointerDown={handlePagePointerDown} onPointerMove={handlePagePointerMove} onPointerUp={handlePagePointerUp}>
-            {activePage.text_blocks?.map((block, index) => <button key={`${block.text}-${index}`} className="text-hit-area" style={{ left: block.bounds.x * zoom, top: block.bounds.y * zoom, width: block.bounds.width * zoom, height: block.bounds.height * zoom }} onClick={(event) => { event.stopPropagation(); chooseTextBlock(activePage, block); }} title={activeTool === "edit_text" ? block.text : undefined} />)}
-            {document.objects.filter((item) => item.page_id === activePage.id).map((item) => { const bounds = draftBounds[item.id] || item.bounds; return <div key={item.id} className={`editor-object object-${item.type} ${selectedIds.includes(item.id) ? "selected" : ""} ${item.locked ? "locked" : ""}`} style={{ left: bounds.x * zoom, top: bounds.y * zoom, width: bounds.width * zoom, height: bounds.height * zoom, opacity: item.style.opacity ?? 1, color: item.style.color, background: item.type === "redaction" ? item.style.fill : item.type === "highlight" ? item.style.fill : undefined, borderColor: item.style.color, transform: `rotate(${item.rotation}deg)` }} onPointerDown={(event) => startDrag(event, item)} onPointerMove={dragObject} onPointerUp={finishDrag}>{item.type === "text" || item.type === "edit_text" || item.type === "stamp" ? <span style={{ fontSize: (item.style.font_size || 14) * zoom }}>{String(item.payload.text || "")}</span> : item.type === "image" || item.type === "signature_visual" ? <FileImage size={26} /> : item.type === "note" ? <MessageSquare size={20} /> : item.type === "form_field" ? <span className="form-preview">{String(item.payload.name || "Field")}</span> : item.type === "shape" ? <span className={`shape-preview ${String(item.payload.shape)}`} /> : null}{selectedIds.includes(item.id) && <span className="resize-handle" onPointerDown={(event) => startResize(event, item)} onPointerMove={dragObject} onPointerUp={finishDrag} />}</div>; })}
+            {paragraphRegions.map(({ id, bounds, block }) => <Fragment key={`paragraph-${id}`}>
+              <div className={`content-hover-highlight ${hoveredParagraphId === id ? "visible" : ""}`} style={{ left: bounds.x * zoom, top: bounds.y * zoom, width: bounds.width * zoom, height: bounds.height * zoom }} />
+              <button type="button" className="text-hit-area" aria-label={language === "es" ? "Seleccionar párrafo para editar" : "Select paragraph to edit"} style={{ left: bounds.x * zoom, top: bounds.y * zoom, width: bounds.width * zoom, height: bounds.height * zoom }} onPointerEnter={() => setHoveredParagraphId(id)} onPointerLeave={() => setHoveredParagraphId(null)} onClick={(event) => { if (activeTool === "select" || ["edit_text", "highlight", "underline", "strikeout", "redaction"].includes(activeTool)) { event.preventDefault(); event.stopPropagation(); editClickPoint.current = { x: event.clientX, y: event.clientY }; chooseTextBlock(activePage, block, true); } }} title={activeTool === "edit_text" || activeTool === "select" ? block.text : undefined} />
+            </Fragment>)}
+            {activePage.image_blocks?.map((imageBlock) => <Fragment key={imageBlock.id}><div className={`content-hover-highlight image-hover-highlight ${hoveredImageId === imageBlock.id ? "visible" : ""}`} style={{ left: imageBlock.bounds.x * zoom, top: imageBlock.bounds.y * zoom, width: imageBlock.bounds.width * zoom, height: imageBlock.bounds.height * zoom }} /><button className="image-hit-area" aria-label="PDF image" style={{ left: imageBlock.bounds.x * zoom, top: imageBlock.bounds.y * zoom, width: imageBlock.bounds.width * zoom, height: imageBlock.bounds.height * zoom }} onPointerEnter={() => setHoveredImageId(imageBlock.id)} onPointerLeave={() => setHoveredImageId(null)} /></Fragment>)}
+            {document.objects.filter((item) => item.page_id === activePage.id && item.type === "edit_text" && (item.payload.text !== item.payload.original_text || editingTextId === item.id)).flatMap((item) => ((item.payload.original_bounds as PdfBounds[] | undefined) || []).map((bounds, index) => <div key={`${item.id}-mask-${index}`} className="edit-text-mask" style={{ left: bounds.x * zoom, top: bounds.y * zoom, width: bounds.width * zoom, height: bounds.height * zoom }} />))}
+            {document.objects.filter((item) => item.page_id === activePage.id).map((item) => { const bounds = draftBounds[item.id] || item.bounds; return <div key={item.id} className={`editor-object object-${item.type} ${selectedIds.includes(item.id) ? "selected" : ""} ${item.locked ? "locked" : ""}`} style={{ left: bounds.x * zoom, top: bounds.y * zoom, width: bounds.width * zoom, height: bounds.height * zoom, opacity: item.style.opacity ?? 1, color: item.style.color, background: item.type === "redaction" ? item.style.fill : item.type === "highlight" ? item.style.fill : undefined, borderColor: item.style.color, transform: `rotate(${item.rotation}deg)` }} onPointerDown={(event) => { if (item.type === "edit_text" && !item.locked && (activeTool === "select" || activeTool === "edit_text")) { event.stopPropagation(); editClickPoint.current = { x: event.clientX, y: event.clientY }; setSelectedIds([item.id]); setEditingTextId(item.id); } else startDrag(event, item); }} onPointerMove={dragObject} onPointerUp={finishDrag}>{item.type === "edit_text" && editingTextId === item.id ? <RichTextEditor key={item.id} object={item} zoom={zoom} initialPoint={editClickPoint.current} fontSource={fontSource} label={language === "es" ? "Editar párrafo" : "Edit paragraph"} onChange={(text, runs) => dispatch({ type: "mutate", mutation: { type: "update-object", id: item.id, changes: { payload: { ...item.payload, text, runs } } } })} onBlur={() => setEditingTextId((current) => current === item.id ? null : current)} /> : item.type === "edit_text" && item.payload.text !== item.payload.original_text && Array.isArray(item.payload.runs) && item.payload.runs.map((run: { text?: string }) => run.text || "").join("") === String(item.payload.text || "") ? <RichTextPreview runs={item.payload.runs} zoom={zoom} align={item.style.align} fontSource={fontSource} /> : item.type === "text" || (item.type === "edit_text" && item.payload.text !== item.payload.original_text) || item.type === "stamp" ? <span style={item.type === "edit_text" ? previewTextStyle(item, zoom) : { fontSize: (item.style.font_size || 14) * zoom }}>{String(item.payload.text || "")}</span> : item.type === "image" || item.type === "signature_visual" ? <FileImage size={26} /> : item.type === "note" ? <MessageSquare size={20} /> : item.type === "form_field" ? <span className="form-preview">{String(item.payload.name || "Field")}</span> : item.type === "shape" ? <span className={`shape-preview ${String(item.payload.shape)}`} /> : null}{selectedIds.includes(item.id) && editingTextId !== item.id && <span className="resize-handle" onPointerDown={(event) => startResize(event, item)} onPointerMove={dragObject} onPointerUp={finishDrag} />}</div>; })}
             {draftInk.length > 1 && <svg className="draft-ink"><polyline points={draftInk.map(([x, y]) => `${x * zoom},${y * zoom}`).join(" ")} fill="none" stroke="#172033" strokeWidth="2" /></svg>}
           </div>
         </div>
@@ -567,6 +688,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
         <div className="export-section-heading"><strong>{c.documentOptions}</strong><small>{c.documentOptionsDescription}</small></div>
         <div className="export-check-list">
           <label className="export-check"><input type="checkbox" checked={flattenAnnotations} onChange={(event) => setFlattenAnnotations(event.target.checked)} /><span><strong>{c.flattenAnnotations}</strong><small>{c.flattenAnnotationsDescription}</small></span></label>
+          <label className="export-check"><input type="checkbox" checked={allowFontFallback} onChange={(event) => setAllowFontFallback(event.target.checked)} /><span><strong>{language === "es" ? "Permitir fuente alternativa" : "Allow substitute font"}</strong><small>{language === "es" ? "Usar una fuente similar si la original no contiene los caracteres editados." : "Use a similar font if the original cannot represent the edited characters."}</small></span></label>
           <label className="export-check"><input type="checkbox" checked={flattenForms} onChange={(event) => setFlattenForms(event.target.checked)} /><span><strong>{c.flattenForms}</strong><small>{c.flattenFormsDescription}</small></span></label>
         </div>
       </section>
@@ -584,6 +706,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
         {signEnabled && <div className="signature-options"><button className="secondary-button" onClick={() => void chooseCertificate()}><FileSignature size={16} />{certificatePath ? fileName(certificatePath) : c.certificate}</button><label>{c.certificatePassword}<input type="password" value={certificatePassword} onChange={(event) => setCertificatePassword(event.target.value)} autoComplete="off" /></label><label>{c.tsa}<input type="url" value={tsaUrl} onChange={(event) => setTsaUrl(event.target.value)} placeholder="https://tsa.example.com" /></label><label><input type="checkbox" checked={visibleSignature} onChange={(event) => setVisibleSignature(event.target.checked)} />{c.visibleSignature}</label></div>}
       </section>
 
+      {error && <div className="editor-error-banner" role="alert">{error}</div>}
       {exporting && <div className="editor-export-progress"><span style={{ width: `${exportProgress}%` }} /></div>}
       <div className="modal-actions"><button className="secondary-button" onClick={() => { if (exporting && activeExportId.current) void cancelOperation(activeExportId.current); else setExportOpen(false); }}>{c.cancel}</button><button className="primary-button" disabled={exporting} onClick={() => void exportPdf()}><Save size={16} />{c.export}</button></div>
     </section></div>}
@@ -606,7 +729,7 @@ function ObjectProperties({ object, onChange, onDelete, labels: c }: { object: P
       <label>Rotation<NumberInput value={object.rotation} onChange={(value) => onChange({ rotation: ((value % 360) + 360) % 360 })} /></label>
       <label>Layer<NumberInput value={object.z_index} onChange={(value) => onChange({ z_index: Math.max(0, Math.round(value)) })} /></label>
     </div>
-    {["text", "edit_text", "stamp", "note"].includes(object.type) && <label>Text<textarea value={String(object.payload.text || "")} onChange={(event) => updatePayload({ text: event.target.value })} /></label>}
+    {["text", "stamp", "note"].includes(object.type) && <label>Text<textarea value={String(object.payload.text || "")} onChange={(event) => updatePayload({ text: event.target.value })} /></label>}
     {object.type === "link" && <label>URL<input value={String(object.payload.url || "")} onChange={(event) => updatePayload({ url: event.target.value })} /></label>}
     {object.type === "form_field" && <>
       <label>Type<select value={String(object.payload.field_type || "text")} onChange={(event) => updatePayload({ field_type: event.target.value })}><option value="text">Text</option><option value="multiline">Multiline</option><option value="checkbox">Checkbox</option><option value="radio">Radio</option><option value="combo">Combo</option><option value="list">List</option><option value="signature">Signature</option></select></label>
@@ -619,7 +742,7 @@ function ObjectProperties({ object, onChange, onDelete, labels: c }: { object: P
     </>}
     {["text", "edit_text", "stamp"].includes(object.type) && <>
       <label>Font size<NumberInput value={object.style.font_size || 14} onChange={(value) => updateStyle({ font_size: value })} /></label>
-      <label>Alignment<select value={object.style.align || "left"} onChange={(event) => updateStyle({ align: event.target.value as "left" | "center" | "right" })}><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
+      <label>Alignment<select value={object.style.align || "left"} onChange={(event) => updateStyle({ align: event.target.value as "left" | "center" | "right" | "justify" })}><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option><option value="justify">Justify</option></select></label>
     </>}
     <label>Color<input type="color" value={object.style.color || "#172033"} onChange={(event) => updateStyle({ color: event.target.value })} /></label>
     <label>Opacity<input type="range" min="0.1" max="1" step="0.05" value={object.style.opacity ?? 1} onChange={(event) => updateStyle({ opacity: Number(event.target.value) })} /></label>

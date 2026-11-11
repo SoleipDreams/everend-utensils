@@ -9,7 +9,7 @@ OperationService  -> valida solicitudes y coordina salidas
        |
 OperationRegistry -> catálogo, categorías y compatibilidad
        |
-PDFProcessor | ImageProcessor | AudioProcessor | VideoDownloader
+PDFProcessor | ImageProcessor | AudioProcessor | VideoConverter | VideoDownloader
        |
 OutputManager + dependencias locales (pypdf, Pillow, Whisper...)
 ```
@@ -28,5 +28,24 @@ Las operaciones deben recibir `Path`, devolver `Path` o datos serializables y la
 
 - La instalación base incluye PDF, imágenes y GUI.
 - Audio se instala como extra (`pip install -e ".[audio]"`) porque Whisper requiere más espacio y FFmpeg es un ejecutable externo.
+- La conversión de video usa FFmpeg; `pip install -e ".[video]"` instala el binario portátil si el sistema no tiene uno.
 - La descarga de videos usa `yt-dlp` como extra (`pip install -e ".[youtube]"`); FFmpeg permite combinar las pistas de mayor calidad.
 - El instalador de Windows vive en `packaging/windows/`; el flujo de desarrollo ejecuta directamente el código del checkout.
+
+## Integración MCP local
+
+El servidor MCP reutiliza `OperationRegistry` para publicar una herramienta por operación por lotes. Sus llamadas se validan y se envían a `JobManager`, que ejecuta el mismo `OperationService` de la app. El editor PDF interactivo queda fuera del catálogo remoto.
+
+```text
+Cliente MCP (STDIO o Streamable HTTP de loopback)
+       |
+Servidor MCP -> carpetas aprobadas -> cola SQLite compartida
+                                      |
+Interfaz Tauri -> BridgeServer -> JobManager FIFO
+                                      |
+                               OperationService
+```
+
+La cola guarda trabajos, progreso e historial en SQLite dentro de la caché local de la aplicación. La base se comparte entre el puente de Tauri y los procesos MCP, serializa la ejecución a un trabajo activo y marca las tareas pendientes o activas como interrumpidas al cerrar el motor. Los procesos comprueban las carpetas autorizadas de nuevo justo antes de leer las entradas.
+
+El transporte HTTP enlaza únicamente con `127.0.0.1` y valida `Host` y `Origin`. STDIO inicia un proceso separado con el SDK oficial de Python. Configuración, estado del servicio, carpetas autorizadas y cola se exponen en **Configuración → MCP**. La guía de transporte y uso está en [docs/mcp.md](mcp.md).

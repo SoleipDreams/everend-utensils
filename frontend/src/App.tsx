@@ -3,6 +3,9 @@ import type { MouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
+import McpSettingsPanel from "./McpSettingsPanel";
+import StartupSettingsPanel from "./StartupSettingsPanel";
+import { listLocalPdfDrafts, type LocalPdfDraft } from "./editor/drafts";
 import {
   ArrowLeft,
   ArrowRight,
@@ -32,7 +35,7 @@ import {
   Wrench,
   ExternalLink,
 } from "lucide-react";
-import { audioDependencies, cancelOperation, createRequestId, engineDiagnostics, installAudioDependencies, openExternal, openPath, requestBridge, startOperation } from "./bridge";
+import { audioDependencies, cancelOperation, createRequestId, engineDiagnostics, installAudioDependencies, installVideoDependencies, openExternal, openFile, openPath, requestBridge, startOperation, videoDependencies } from "./bridge";
 import type { AudioDependency, BridgeEvent, EngineDiagnostics, ImageFormat, OutputSettings, Tool } from "./types";
 import { getParameterLabel, getToolCopy, getTranslation, isLanguage, languageOptions, localizeError, type Language } from "./i18n";
 
@@ -40,6 +43,7 @@ type Mode = "automatic" | "directed";
 type Stage = "dashboard" | "tools" | "config" | "processing" | "results" | "editor";
 type EngineState = "connecting" | "online" | "offline";
 type VisualStyle = "serene" | "contrast" | "mono";
+type SettingsTab = "general" | "mcp";
 type Theme = "light" | "dark";
 type EditorWindowMode = "dynamic" | "maximized" | "unchanged";
 type CropRect = { x: number; y: number; width: number; height: number };
@@ -73,6 +77,14 @@ function fileName(path: string): string {
   return path.split(/[\\/]/).pop() || path;
 }
 
+function parentDirectory(path: string): string {
+  const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (separator < 0) return path;
+  if (separator === 0) return path.slice(0, 1);
+  if (separator === 2 && path[1] === ":") return path.slice(0, 3);
+  return path.slice(0, separator);
+}
+
 function defaultParameters(tool: Tool, imageFormats: ImageFormat[], language: Language): Record<string, unknown> {
   switch (tool.operation_id) {
     case "youtube_download": return { url: "", quality: "1080", format: "mp4" };
@@ -83,6 +95,7 @@ function defaultParameters(tool: Tool, imageFormats: ImageFormat[], language: La
     case "compress_image": return { quality: 85 };
     case "crop_image": return { x: 0, y: 0, width: 400, height: 300 };
     case "convert_format": return { format: imageFormats[0]?.format || "PNG", extension: imageFormats[0]?.extension || ".png" };
+    case "convert_video": return { container: "mp4", profile: "compatible" };
     case "audio_to_text": return { language, model: "base" };
     default: return {};
   }
@@ -253,6 +266,7 @@ function App() {
     return stored === "maximized" || stored === "unchanged" ? stored : "dynamic";
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [brandMenuOpen, setBrandMenuOpen] = useState(false);
   const [stage, setStage] = useState<Stage>("dashboard");
   const [tools, setTools] = useState<Tool[]>([]);
@@ -264,6 +278,13 @@ function App() {
   const [compatibleTools, setCompatibleTools] = useState<Tool[]>([]);
   const [selectedTool, setSelectedTool] = useState<Tool | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
+  const [recentToolIds, setRecentToolIds] = useState<string[]>(() => {
+    try {
+      const stored = JSON.parse(window.localStorage.getItem("everend-recent-tools") || "[]");
+      return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string").slice(0, 6) : [];
+    } catch { return []; }
+  });
+  const [savedPdfDrafts, setSavedPdfDrafts] = useState<LocalPdfDraft[]>([]);
   const [youtubeUrl, setYoutubeUrl] = useState("");
   const [parameters, setParameters] = useState<Record<string, unknown>>({});
   const [cropPreview, setCropPreview] = useState<ImagePreview | null>(null);
@@ -277,12 +298,16 @@ function App() {
   const [introVisible, setIntroVisible] = useState(true);
   const [introLeaving, setIntroLeaving] = useState(false);
   const [running, setRunning] = useState(false);
+  const [cancelRequested, setCancelRequested] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [engineState, setEngineState] = useState<EngineState>("connecting");
   const [diagnostics, setDiagnostics] = useState<EngineDiagnostics | null>(null);
   const [audioDependencyState, setAudioDependencyState] = useState<{ ok: boolean; dependencies: AudioDependency[]; installable: boolean } | null>(null);
   const [checkingAudioDependencies, setCheckingAudioDependencies] = useState(false);
   const [installingAudioDependencies, setInstallingAudioDependencies] = useState(false);
+  const [videoDependencyState, setVideoDependencyState] = useState<{ ok: boolean; dependencies: AudioDependency[]; installable: boolean } | null>(null);
+  const [checkingVideoDependencies, setCheckingVideoDependencies] = useState(false);
+  const [installingVideoDependencies, setInstallingVideoDependencies] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const activeRequestId = useRef<string | null>(null);
   const introStartedAt = useRef(performance.now());
@@ -292,6 +317,12 @@ function App() {
   const editorWindowActive = useRef(false);
   const t = (key: Parameters<typeof getTranslation>[1]) => getTranslation(language, key);
   const toolCopy = (tool: Tool) => getToolCopy(tool, language);
+
+  function rememberRecentTool(tool: Tool) {
+    const next = [tool.operation_id, ...recentToolIds.filter((id) => id !== tool.operation_id)].slice(0, 6);
+    setRecentToolIds(next);
+    try { window.localStorage.setItem("everend-recent-tools", JSON.stringify(next)); } catch { /* Recent tools are optional when storage is unavailable. */ }
+  }
 
   useEffect(() => {
     languageRef.current = language;
@@ -407,16 +438,23 @@ function App() {
     setDiagnostics(null);
     setError(null);
     try {
-      const [response, formatsResponse, outputSettingsResponse, audioResponse] = await Promise.all([
+      const [response, formatsResponse, outputSettingsResponse, audioResponse, videoResponse] = await Promise.all([
         requestBridge("list_tools"),
         requestBridge("list_image_formats"),
         requestBridge("get_output_settings"),
         audioDependencies(),
+        videoDependencies(),
       ]);
       if (!response.ok || !response.tools?.length) {
         throw new Error(String(response.reason || getTranslation(languageRef.current, "errorBridgeCatalog")));
       }
       const audioAvailable = response.tools.some((tool) => tool.operation_id === "audio_to_text");
+      const videoConverterAvailable = response.tools.some((tool) => tool.operation_id === "convert_video");
+      if (!videoConverterAvailable) {
+        throw new Error(languageRef.current === "es"
+          ? "El motor de Python no incluye el conversor de video. Sal de Everend Utensils desde el icono de la bandeja y vuelve a abrirlo."
+          : "The Python engine does not include video conversion. Exit Everend Utensils from the tray icon, then reopen it.");
+      }
       if (response.tools.length < 15 || !audioAvailable) {
         throw new Error(`${getTranslation(languageRef.current, "errorIncompleteCatalog")} (${response.tools.length} ${getTranslation(languageRef.current, "tools")}).`);
       }
@@ -429,10 +467,16 @@ function App() {
       if (!audioResponse.dependencies) {
         throw new Error(String(audioResponse.reason || "No se pudo comprobar la instalación de audio."));
       }
+      if (!videoResponse.dependencies) {
+        throw new Error(languageRef.current === "es"
+          ? "El puente de Python no reconoce la comprobación de FFmpeg. Sal de Everend Utensils desde el icono de la bandeja y vuelve a abrirlo."
+          : "The Python bridge does not recognize the FFmpeg check. Exit Everend Utensils from the tray icon, then reopen it.");
+      }
       setTools(response.tools);
       setImageFormats(formatsResponse.formats);
       setOutputSettings(outputSettingsResponse.output_settings);
       setAudioDependencyState({ ok: Boolean(audioResponse.ok), dependencies: audioResponse.dependencies, installable: audioResponse.installable !== false });
+      setVideoDependencyState({ ok: Boolean(videoResponse.ok), dependencies: videoResponse.dependencies as AudioDependency[], installable: videoResponse.installable !== false });
       setEngineState("online");
     } catch (reason) {
       setTools([]);
@@ -441,8 +485,11 @@ function App() {
       setEngineState("offline");
       const diagnosis = await engineDiagnostics().catch(() => null);
       setDiagnostics(diagnosis);
-      const detail = diagnosis?.message || String(reason);
-      setError(`${getTranslation(languageRef.current, "errorConnect")} ${localizeError(detail, languageRef.current)}`);
+      const failure = reason instanceof Error ? reason.message : String(reason);
+      const detail = diagnosis?.bridgeReady ? failure : diagnosis?.message || failure;
+      setError(diagnosis?.bridgeReady
+        ? localizeError(detail, languageRef.current)
+        : getTranslation(languageRef.current, "errorConnect") + " " + localizeError(detail, languageRef.current));
     } finally {
       setLoading(false);
     }
@@ -473,6 +520,34 @@ function App() {
       await refreshAudioDependencies();
     } finally {
       setInstallingAudioDependencies(false);
+    }
+  }
+
+  async function refreshVideoDependencies() {
+    setCheckingVideoDependencies(true);
+    try {
+      const response = await videoDependencies();
+      if (!response.dependencies) throw new Error(String(response.reason || "No se pudo comprobar la instalación de video."));
+      setVideoDependencyState({ ok: Boolean(response.ok), dependencies: response.dependencies as AudioDependency[], installable: response.installable !== false });
+    } catch (checkError) {
+      setError(localizeError(checkError instanceof Error ? checkError.message : "No se pudo comprobar la instalación de video.", language));
+    } finally {
+      setCheckingVideoDependencies(false);
+    }
+  }
+
+  async function installVideo() {
+    setInstallingVideoDependencies(true);
+    setError(null);
+    try {
+      const response = await installVideoDependencies();
+      if (!response.ok || !response.dependencies) throw new Error(String(response.reason || "No se pudo instalar FFmpeg."));
+      setVideoDependencyState({ ok: true, dependencies: response.dependencies as AudioDependency[], installable: response.installable !== false });
+    } catch (installError) {
+      setError(localizeError(installError instanceof Error ? installError.message : "No se pudo instalar FFmpeg.", language));
+      await refreshVideoDependencies();
+    } finally {
+      setInstallingVideoDependencies(false);
     }
   }
 
@@ -533,7 +608,7 @@ function App() {
     if (!cleanPaths.length) return;
     setError(null);
     setOutputs([]);
-    if (mode === "directed" && selectedTool) {
+    if (selectedTool) {
       await acceptForTool(selectedTool, cleanPaths);
       return;
     }
@@ -567,8 +642,8 @@ function App() {
       if (payload.id !== activeRequestId.current) return;
       if (payload.type === "progress") setProgress(Number(payload.value || 0));
       if (payload.type === "console") setConsoleLines((current) => [...current, String(payload.message || payload.reason || "")].filter(Boolean).slice(-200));
-      if (payload.type === "error") { setRunning(false); setStage("config"); setError(localizeError(payload.reason || getTranslation(languageRef.current, "errorOperation"), languageRef.current)); }
-      if (payload.type === "result" && payload.ok) { setRunning(false); setProgress(100); setOutputs(payload.output_files || []); setStage("results"); }
+      if (payload.type === "error") { setRunning(false); setCancelRequested(false); setStage("config"); setError(localizeError(payload.reason || getTranslation(languageRef.current, "errorOperation"), languageRef.current)); }
+      if (payload.type === "result" && payload.ok) { setRunning(false); setCancelRequested(false); setProgress(100); setOutputs(payload.output_files || []); setStage("results"); }
     }).then((cleanup) => { if (active) unlisten = cleanup; else cleanup(); });
     return () => { active = false; unlisten?.(); };
   }, []);
@@ -578,6 +653,9 @@ function App() {
   const guidedCatalog = useMemo(() => [...displayedTools, ...plannedEditors], [displayedTools]);
   const guidedCategories = useMemo(() => Array.from(new Set(guidedCatalog.map((tool) => tool.category))), [guidedCatalog]);
   const youtubeTool = useMemo(() => tools.find((tool) => tool.operation_id === "youtube_download"), [tools]);
+  const recentTools = recentToolIds
+    .map((id) => tools.find((tool) => tool.operation_id === id))
+    .filter((tool): tool is Tool => Boolean(tool && tool.availability !== "planned"));
   const activeDirectedCategory = guidedCategories.includes(directedCategory) ? directedCategory : (guidedCategories[0] || "");
   const expandsDropZone = stage === "dashboard" && engineState === "online" && (mode === "automatic" || Boolean(selectedTool));
   const categoryLabel = (category: string) => {
@@ -636,14 +714,22 @@ function App() {
 
   async function pickFiles() {
     if (engineState !== "online") return;
-    const selected = await open({ multiple: true, directory: false, title: t("chooseFilesDialog") });
+    const selected = await open({ multiple: selectedTool?.max_files !== 1, directory: false, title: t("chooseFilesDialog") });
     const paths = selected ? (Array.isArray(selected) ? selected : [selected]) : [];
     await handleFiles(paths);
   }
 
   function chooseTool(tool: Tool) {
     if (tool.availability === "planned") { setError(t("editorComingSoon")); return; }
-    if (mode === "automatic") void acceptForTool(tool, selectedFiles);
+    rememberRecentTool(tool);
+    if (tool.execution_mode === "editor") {
+      setSelectedTool(tool);
+      setError(null);
+      setSavedPdfDrafts(tool.operation_id === "pdf_editor" ? listLocalPdfDrafts() : []);
+      if (!(mode === "automatic" && selectedFiles.length)) setSelectedFiles([]);
+      setStage("dashboard");
+    }
+    else if (mode === "automatic") void acceptForTool(tool, selectedFiles);
     else if (tool.operation_id === "youtube_download") {
       setSelectedTool(tool);
       setSelectedFiles([]);
@@ -651,6 +737,23 @@ function App() {
       setError(null);
       setStage("config");
     } else { setSelectedTool(tool); setError(null); }
+  }
+
+  function chooseRecentTool(tool: Tool) {
+    if (tool.availability === "planned") return;
+    rememberRecentTool(tool);
+    setError(null);
+    setSelectedTool(tool);
+    setSelectedFiles([]);
+    if (tool.operation_id === "pdf_editor") setSavedPdfDrafts(listLocalPdfDrafts());
+    else setSavedPdfDrafts([]);
+    if (tool.operation_id === "youtube_download") {
+      setParameters(defaultParameters(tool, imageFormats, language));
+      setStage("config");
+    } else {
+      setParameters(defaultParameters(tool, imageFormats, language));
+      setStage("dashboard");
+    }
   }
 
   const renderGuidedToolRows = (toolsToRender: Tool[]) => toolsToRender.map((tool) => {
@@ -667,33 +770,45 @@ function App() {
       setError(language === "es" ? "Instala Whisper y FFmpeg antes de continuar." : "Install Whisper and FFmpeg before continuing.");
       return;
     }
+    if (selectedTool.operation_id === "convert_video" && !videoDependencyState?.ok) {
+      setError(language === "es" ? "Instala FFmpeg antes de convertir videos." : "Install FFmpeg before converting videos.");
+      return;
+    }
     if (selectedTool.operation_id === "add_watermark" && !String(parameters.watermark_text || "").trim()) { setError(t("errorWatermark")); return; }
     if (selectedTool.operation_id === "youtube_download" && !String(parameters.url || "").trim()) {
       setError(language === "es" ? "Introduce una URL de video antes de continuar." : "Enter a video URL before continuing.");
       return;
     }
     const requestId = createRequestId("run_operation");
-    activeRequestId.current = requestId; setError(null); setProgress(0); setConsoleLines([]); setConsoleVisible(true); setRunning(true); setStage("processing");
+    activeRequestId.current = requestId; setError(null); setProgress(0); setConsoleLines([]); setConsoleVisible(true); setCancelRequested(false); setRunning(true); setStage("processing");
     try {
       const accepted = await startOperation(requestId, selectedTool, selectedFiles, parameters);
       if (!accepted.ok) throw new Error(String(accepted.reason || t("errorStart")));
     } catch (operationError) {
-      setRunning(false); setStage("config"); setError(localizeError(operationError instanceof Error ? operationError.message : t("errorStart"), language));
+      setRunning(false); setCancelRequested(false); setStage("config"); setError(localizeError(operationError instanceof Error ? operationError.message : t("errorStart"), language));
     }
   }
 
   async function cancelRunningOperation() {
     if (!activeRequestId.current) return;
-    try { await cancelOperation(activeRequestId.current); setError(t("errorCancelRequested")); }
-    catch (cancelError) { setError(localizeError(cancelError instanceof Error ? cancelError.message : t("errorCancel"), language)); }
+    try {
+      await cancelOperation(activeRequestId.current);
+      setCancelRequested(true);
+      setConsoleLines((current) => [...current, language === "es" ? "Cancelación solicitada; se detendrá en el próximo punto seguro…" : "Cancellation requested; stopping at the next safe point…"]);
+    }
+    catch (cancelError) { setCancelRequested(false); setError(localizeError(cancelError instanceof Error ? cancelError.message : t("errorCancel"), language)); }
   }
 
   function resetFlow() {
-    setStage("dashboard"); setSelectedFiles([]); setSelectedTool(null); setCompatibleTools([]); setOutputs([]); setParameters({}); setYoutubeUrl(""); setProgress(0); setConsoleLines([]); setConsoleVisible(false); setError(null);
+    setStage("dashboard"); setSelectedFiles([]); setSelectedTool(null); setCompatibleTools([]); setOutputs([]); setParameters({}); setYoutubeUrl(""); setProgress(0); setConsoleLines([]); setConsoleVisible(false); setCancelRequested(false); setError(null);
   }
 
   async function openOutput(path: string) {
-    try { await openPath(path); } catch (openError) { setError(localizeError(openError instanceof Error ? openError.message : t("errorOpen"), language)); }
+    try { await openFile(path); } catch (openError) { setError(localizeError(openError instanceof Error ? openError.message : t("errorOpen"), language)); }
+  }
+
+  async function openOutputFolder(path: string) {
+    try { await openPath(parentDirectory(path)); } catch (openError) { setError(localizeError(openError instanceof Error ? openError.message : t("errorOpen"), language)); }
   }
 
   async function handleExternalLink(event: MouseEvent<HTMLAnchorElement>, url: string) {
@@ -712,6 +827,8 @@ function App() {
     if (name === "url") return <input aria-label={getParameterLabel(name, language)} type="url" value={String(value)} placeholder="https://…" onChange={(event) => updateParameter(name, event.target.value)} />;
     if (name === "quality" && selectedTool?.operation_id === "youtube_download") return <select aria-label={getParameterLabel(name, language)} value={String(value)} onChange={(event) => updateParameter(name, event.target.value)}><option value="best">{language === "es" ? "Mejor disponible" : "Best available"}</option><option value="2160">2160p (4K)</option><option value="1440">1440p</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="360">360p</option></select>;
     if (name === "format" && selectedTool?.operation_id === "youtube_download") return <select aria-label={getParameterLabel(name, language)} value={String(value)} onChange={(event) => updateParameter(name, event.target.value)}><option value="mp4">MP4</option><option value="webm">WebM</option></select>;
+    if (name === "container" && selectedTool?.operation_id === "convert_video") return <select aria-label={getParameterLabel(name, language)} value={String(value)} onChange={(event) => { const container = event.target.value; updateParameter(name, container); if (container !== "mov" && parameters.profile === "editing") updateParameter("profile", "compatible"); }}>{[["mp4", "MP4"], ["mov", "MOV"], ["mkv", "MKV"], ["webm", "WebM"], ["avi", "AVI"]].map(([container, label]) => <option value={container} key={container}>{label}</option>)}</select>;
+    if (name === "profile" && selectedTool?.operation_id === "convert_video") return <select aria-label={getParameterLabel(name, language)} value={String(value)} onChange={(event) => { const profile = event.target.value; updateParameter(name, profile); if (profile === "editing") updateParameter("container", "mov"); }}>{[["compatible", language === "es" ? "Compatible · estándar" : "Compatible · standard"], ["editing", language === "es" ? "Edición · ProRes 422 (MOV)" : "Editing · ProRes 422 (MOV)"]].map(([profile, label]) => <option value={profile} key={profile}>{label}</option>)}</select>;
     if (name === "watermark_text") return <input aria-label={getParameterLabel(name, language)} value={String(value)} placeholder={t("exampleWatermark")} onChange={(event) => updateParameter(name, event.target.value)} />;
     if (name === "language") return <select aria-label={getParameterLabel(name, language)} value={String(value)} onChange={(event) => updateParameter(name, event.target.value)}>{languageOptions.map((option) => <option value={option.value} key={option.value}>{option.nativeLabel}</option>)}</select>;
     if (name === "format") return <select value={String(value)} onChange={(event) => { const selected = imageFormats.find((format) => format.format === event.target.value); updateParameter("format", event.target.value); updateParameter("extension", selected?.extension || ".png"); }}>{imageFormats.map((format) => <option value={format.format} key={format.format}>{format.label}</option>)}</select>;
@@ -727,6 +844,11 @@ function App() {
     : { eyebrow: "AUDIO CHECK", title: "Dependencies ready for transcription", description: "Check the environment and enable transcription when everything is ready.", installed: "Installed", missing: "Not installed", install: "Install dependencies", installing: "Installing…", refresh: "Check again", ready: "Whisper and FFmpeg are already installed.", unavailable: "This environment cannot install dependencies automatically." };
 
   const audioReady = selectedTool?.operation_id !== "audio_to_text" || audioDependencyState?.ok === true;
+  const videoCopy = language === "es"
+    ? { eyebrow: "COMPROBADOR DE VIDEO", title: "FFmpeg para convertir videos", description: "La conversión se ejecuta localmente. Puedes instalar FFmpeg desde aquí si hace falta.", installed: "Instalado", missing: "Falta instalar", install: "Instalar FFmpeg", installing: "Instalando…", refresh: "Comprobar de nuevo", ready: "FFmpeg está listo para convertir.", unavailable: "Este entorno no permite instalar FFmpeg automáticamente." }
+    : { eyebrow: "VIDEO CHECK", title: "FFmpeg for video conversion", description: "Conversion runs locally. Install FFmpeg here if it is missing.", installed: "Installed", missing: "Not installed", install: "Install FFmpeg", installing: "Installing…", refresh: "Check again", ready: "FFmpeg is ready for conversion.", unavailable: "This environment cannot install FFmpeg automatically." };
+  const videoReady = selectedTool?.operation_id !== "convert_video" || videoDependencyState?.ok === true;
+  const videoDependencyPanel = selectedTool?.operation_id === "convert_video" && <section className="dependency-checker" aria-live="polite"><div className="dependency-heading"><div><p className="eyebrow">{videoCopy.eyebrow}</p><h3>{videoCopy.title}</h3><p>{videoCopy.description}</p></div>{videoDependencyState?.ok && <CircleCheck size={22} className="dependency-ready-icon" />}</div>{checkingVideoDependencies ? <div className="dependency-loading"><LoaderCircle size={16} className="spin" />{videoCopy.refresh}…</div> : <div className="dependency-list">{(videoDependencyState?.dependencies || [{ id: "ffmpeg" as const, installed: false, details: "", installable: true }]).map((dependency) => <div className={`dependency-row ${dependency.installed ? "installed" : "missing"}`} key={dependency.id}><span className="dependency-status">{dependency.installed ? <Check size={15} /> : <CircleAlert size={15} />}</span><span><strong>FFmpeg</strong><small>{dependency.installed ? videoCopy.installed : videoCopy.missing}</small></span></div>)}</div>}{videoDependencyState?.ok ? <p className="dependency-ready"><CircleCheck size={15} />{videoCopy.ready}</p> : <div className="dependency-actions">{videoDependencyState?.installable !== false ? <button className="primary-button" onClick={() => void installVideo()} disabled={installingVideoDependencies || checkingVideoDependencies}>{installingVideoDependencies ? <><LoaderCircle size={16} className="spin" />{videoCopy.installing}</> : <><Wrench size={16} />{videoCopy.install}</>}</button> : <p className="dependency-unavailable">{videoCopy.unavailable}</p>}<button className="secondary-button" onClick={() => void refreshVideoDependencies()} disabled={installingVideoDependencies || checkingVideoDependencies}><RotateCcw size={15} />{videoCopy.refresh}</button></div>}</section>;
   const cropCopy = language === "es"
     ? { title: "Previsualización del recorte", description: "Arrastra el marco para moverlo, tira de la esquina para cambiar su tamaño o dibuja una nueva selección sobre la imagen.", loading: "Cargando previsualización…", error: "No se pudo cargar la previsualización de esta imagen.", dimensions: "Tamaño original" }
     : { title: "Crop preview", description: "Drag the frame to move it, pull the corner to resize it, or draw a new selection over the image.", loading: "Loading preview…", error: "This image preview could not be loaded.", dimensions: "Original size" };
@@ -745,7 +867,7 @@ function App() {
   }
 
   return (
-    <main className={`app-shell ${dragging ? "is-dragging" : ""} ${expandsDropZone ? "expanded-drop-workspace" : ""}`}>
+    <main className={`app-shell ${dragging ? "is-dragging" : ""} ${expandsDropZone ? "expanded-drop-workspace" : ""} ${mode === "directed" && stage === "dashboard" && !selectedTool ? "guided-tools-workspace" : ""}`}>
       {introVisible && <div className={`intro-screen ${introLeaving ? "is-leaving" : ""}`} role="status" aria-live="polite" aria-label={language === "es" ? "Cargando Everend Utensils" : "Loading Everend Utensils"}>
         <div className="intro-content">
           <div className="intro-orbit"><div className="intro-logo"><img src="/everend-utensils.ico" alt="" /></div></div>
@@ -754,26 +876,26 @@ function App() {
           <div className="intro-progress" aria-hidden="true"><span /></div>
         </div>
       </div>}
-      <header className="topbar"><button className="brand-lockup" onClick={() => { setSettingsOpen(false); setBrandMenuOpen(true); }} aria-label={brandMenuCopy[language].title} aria-haspopup="dialog" aria-expanded={brandMenuOpen}><span className="brand-mark"><img src="/everend-utensils.ico" alt="" /></span><span><span className="eyebrow">EVEREND</span><span className="brand-name">Utensils</span></span></button><div className="topbar-actions"><div className="mode-toolbar" aria-label={t("workMode")}><button className={mode === "automatic" ? "active" : ""} onClick={() => chooseMode("automatic")}><Sparkles size={17} />{t("automatic")}</button><button className={mode === "directed" ? "active" : ""} onClick={() => chooseMode("directed")}><Wrench size={17} />{t("directed")}</button></div><div className="connection-state"><span className={`status-dot ${engineState === "online" ? "online" : "offline"}`} />{engineState === "connecting" ? t("connecting") : engineState === "online" ? t("online") : t("offline")}</div><button className="settings-button" onClick={() => { setBrandMenuOpen(false); setSettingsOpen(true); }} aria-label={t("settings")} aria-haspopup="dialog" aria-expanded={settingsOpen}><Settings2 size={17} /><span>{t("settings")}</span></button></div></header>
+      <header className="topbar"><button className="brand-lockup" onClick={() => { setSettingsOpen(false); setBrandMenuOpen(true); }} aria-label={brandMenuCopy[language].title} aria-haspopup="dialog" aria-expanded={brandMenuOpen}><span className="brand-mark"><img src="/everend-utensils.ico" alt="" /></span><span><span className="eyebrow">EVEREND</span><span className="brand-name">Utensils</span></span></button><div className="topbar-actions"><div className="mode-toolbar" aria-label={t("workMode")}><button className={mode === "automatic" ? "active" : ""} onClick={() => chooseMode("automatic")}><Sparkles size={17} />{t("automatic")}</button><button className={mode === "directed" ? "active" : ""} onClick={() => chooseMode("directed")}><Wrench size={17} />{t("directed")}</button></div><div className="connection-state"><span className={`status-dot ${engineState === "online" ? "online" : "offline"}`} />{engineState === "connecting" ? t("connecting") : engineState === "online" ? t("online") : t("offline")}</div><button className="settings-button" onClick={() => { setBrandMenuOpen(false); setSettingsTab("general"); setSettingsOpen(true); }} aria-label={t("settings")} aria-haspopup="dialog" aria-expanded={settingsOpen}><Settings2 size={17} /><span>{t("settings")}</span></button></div></header>
       <div className="app-body">
       {error && <div className="error-banner"><CircleAlert size={18} /><span>{error}</span><button onClick={() => setError(null)}>{t("dismiss")}</button></div>}
 
       {brandMenuOpen && <div className="settings-backdrop" role="presentation" onMouseDown={() => setBrandMenuOpen(false)}><section className="brand-menu-modal" role="dialog" aria-modal="true" aria-labelledby="brand-menu-title" onMouseDown={(event) => event.stopPropagation()}><div className="settings-header brand-menu-header"><div><p className="eyebrow">{brandMenuCopy[language].eyebrow}</p><h2 id="brand-menu-title">{brandMenuCopy[language].title}</h2><p>{brandMenuCopy[language].description}</p></div><button className="settings-close" onClick={() => setBrandMenuOpen(false)} aria-label={t("close")}><X size={18} /></button></div><div className="brand-menu-links"><a className="brand-menu-link" href={repositoryUrl} target="_blank" rel="noreferrer" onClick={(event) => void handleExternalLink(event, repositoryUrl)}><span className="brand-link-icon github-icon"><Github size={21} /></span><span><strong>{brandMenuCopy[language].repository}</strong><small>{brandMenuCopy[language].repositoryDescription}</small></span><ExternalLink size={16} /></a><a className="brand-menu-link donation-link" href={donationUrl} target="_blank" rel="noreferrer" onClick={(event) => void handleExternalLink(event, donationUrl)}><span className="brand-link-icon donation-icon"><Heart size={21} /></span><span><strong>{brandMenuCopy[language].donate}</strong><small>{brandMenuCopy[language].donateDescription}</small></span><ExternalLink size={16} /></a></div><p className="license-notice">GNU AGPL v3 · {language === "es" ? "Sin garantia. El codigo fuente completo esta disponible en el repositorio." : "No warranty. Complete source code is available in the repository."}</p></section></div>}
 
-      {settingsOpen && <div className="settings-backdrop" role="presentation" onMouseDown={() => setSettingsOpen(false)}><section className="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" onMouseDown={(event) => event.stopPropagation()}><div className="settings-header"><div><p className="eyebrow">{t("preferences")}</p><h2 id="settings-title">{t("settingsTitle")}</h2><p>{t("settingsDescription")}</p></div><button className="settings-close" onClick={() => setSettingsOpen(false)} aria-label={t("close")}><X size={18} /></button></div><div className="settings-group"><div className="settings-group-heading"><span className="settings-icon"><Globe2 size={17} /></span><span><strong>{t("language")}</strong><small>{t("languageDescription")}</small></span></div><label className="language-select-wrap"><span className="sr-only">{t("language")}</span><select className="language-select" aria-label={t("language")} value={language} onChange={(event) => setLanguage(event.target.value as Language)}>{languageOptions.map((option) => <option value={option.value} key={option.value}>{option.nativeLabel} · {option.label}</option>)}</select></label></div><div className="settings-group"><div className="settings-group-heading"><span className="settings-icon"><Palette size={17} /></span><span><strong>{t("visualStyle")}</strong><small>{t("visualStyleDescription")}</small></span></div><div className="settings-options"><button className={`preference-option ${visualStyle === "serene" ? "selected" : ""}`} onClick={() => setVisualStyle("serene")}><span><strong>{t("serene")}</strong><small>{t("sereneDescription")}</small></span>{visualStyle === "serene" && <Check size={16} />}</button><button className={`preference-option ${visualStyle === "contrast" ? "selected" : ""}`} onClick={() => setVisualStyle("contrast")}><span><strong>{t("contrast")}</strong><small>{t("contrastDescription")}</small></span>{visualStyle === "contrast" && <Check size={16} />}</button><button className={`preference-option ${visualStyle === "mono" ? "selected" : ""}`} onClick={() => setVisualStyle("mono")}><span><strong>{t("mono")}</strong><small>{t("monoDescription")}</small></span>{visualStyle === "mono" && <Check size={16} />}</button></div></div><div className="settings-group"><div className="settings-group-heading"><span className="settings-icon"><FolderOpen size={17} /></span><span><strong>{language === "es" ? "Resultados" : "Results"}</strong><small>{language === "es" ? "Define dónde se guardan los archivos procesados." : "Choose where processed files are saved."}</small></span></div>{outputSettings ? <><div className="output-folder-control"><span className="output-folder-path" title={outputSettings.output_folder}>{outputSettings.output_folder}</span><button className="secondary-button" onClick={() => void chooseOutputFolder()} disabled={savingOutputSettings}>{language === "es" ? "Cambiar" : "Change"}</button></div><label className="subfolder-option"><span><strong>{language === "es" ? "Crear subcarpetas por tipo" : "Create subfolders by type"}</strong><small>{language === "es" ? "Organiza los resultados en PDFs, Images, Texts y Words." : "Organizes results into PDFs, Images, Texts, and Words."}</small></span><input type="checkbox" checked={outputSettings.create_subfolders} disabled={savingOutputSettings} onChange={(event) => void saveOutputSettings({ ...outputSettings, create_subfolders: event.target.checked })} /></label>{outputSettingsError && <p className="settings-error" role="alert">{outputSettingsError}</p>}</> : <p className="settings-loading">{language === "es" ? "Conecta el motor para configurar los resultados." : "Connect the engine to configure results."}</p>}</div><div className="settings-group"><div className="settings-group-heading"><span className="settings-icon"><Sun size={17} /></span><span><strong>{t("theme")}</strong><small>{t("themeDescription")}</small></span></div><div className="settings-options two-columns"><button className={`preference-option ${theme === "light" ? "selected" : ""}`} onClick={() => setTheme("light")}><span><strong><Sun size={15} />{t("light")}</strong></span>{theme === "light" && <Check size={16} />}</button><button className={`preference-option ${theme === "dark" ? "selected" : ""}`} onClick={() => setTheme("dark")}><span><strong><Moon size={15} />{t("dark")}</strong></span>{theme === "dark" && <Check size={16} />}</button></div></div><div className="settings-group"><div className="settings-group-heading"><span className="settings-icon"><Maximize2 size={17} /></span><span><strong>{editorWindowCopy.title}</strong><small>{editorWindowCopy.description}</small></span></div><div className="settings-options"><button className={`preference-option ${editorWindowMode === "dynamic" ? "selected" : ""}`} onClick={() => setEditorWindowMode("dynamic")}><span><strong>{editorWindowCopy.dynamic}</strong><small>{editorWindowCopy.dynamicDescription}</small></span>{editorWindowMode === "dynamic" && <Check size={16} />}</button><button className={`preference-option ${editorWindowMode === "maximized" ? "selected" : ""}`} onClick={() => setEditorWindowMode("maximized")}><span><strong>{editorWindowCopy.maximized}</strong><small>{editorWindowCopy.maximizedDescription}</small></span>{editorWindowMode === "maximized" && <Check size={16} />}</button><button className={`preference-option ${editorWindowMode === "unchanged" ? "selected" : ""}`} onClick={() => setEditorWindowMode("unchanged")}><span><strong>{editorWindowCopy.unchanged}</strong><small>{editorWindowCopy.unchangedDescription}</small></span>{editorWindowMode === "unchanged" && <Check size={16} />}</button></div></div></section></div>}
+      {settingsOpen && <div className="settings-backdrop" role="presentation" onMouseDown={() => setSettingsOpen(false)}><section className={`settings-modal ${settingsTab === "mcp" ? "settings-modal-mcp" : ""}`} role="dialog" aria-modal="true" aria-labelledby="settings-title" onMouseDown={(event) => event.stopPropagation()}><div className="settings-header"><div><p className="eyebrow">{t("preferences")}</p><h2 id="settings-title">{t("settingsTitle")}</h2><p>{t("settingsDescription")}</p></div><button className="settings-close" onClick={() => setSettingsOpen(false)} aria-label={t("close")}><X size={18} /></button></div><nav className="settings-tabs" role="tablist" aria-label={language === "es" ? "Secciones de configuración" : "Settings sections"}><button type="button" role="tab" aria-selected={settingsTab === "general"} className={settingsTab === "general" ? "active" : ""} onClick={() => setSettingsTab("general")}>{language === "es" ? "Preferencias" : "Preferences"}</button><button type="button" role="tab" aria-selected={settingsTab === "mcp"} className={settingsTab === "mcp" ? "active" : ""} onClick={() => setSettingsTab("mcp")}><Terminal size={15} />MCP</button></nav>{settingsTab === "general" ? <div className="settings-tab-content"><div className="settings-group"><div className="settings-group-heading"><span className="settings-icon"><Globe2 size={17} /></span><span><strong>{t("language")}</strong><small>{t("languageDescription")}</small></span></div><label className="language-select-wrap"><span className="sr-only">{t("language")}</span><select className="language-select" aria-label={t("language")} value={language} onChange={(event) => setLanguage(event.target.value as Language)}>{languageOptions.map((option) => <option value={option.value} key={option.value}>{option.nativeLabel} · {option.label}</option>)}</select></label></div><div className="settings-group"><div className="settings-group-heading"><span className="settings-icon"><Palette size={17} /></span><span><strong>{t("visualStyle")}</strong><small>{t("visualStyleDescription")}</small></span></div><div className="settings-options"><button className={`preference-option ${visualStyle === "serene" ? "selected" : ""}`} onClick={() => setVisualStyle("serene")}><span><strong>{t("serene")}</strong><small>{t("sereneDescription")}</small></span>{visualStyle === "serene" && <Check size={16} />}</button><button className={`preference-option ${visualStyle === "contrast" ? "selected" : ""}`} onClick={() => setVisualStyle("contrast")}><span><strong>{t("contrast")}</strong><small>{t("contrastDescription")}</small></span>{visualStyle === "contrast" && <Check size={16} />}</button><button className={`preference-option ${visualStyle === "mono" ? "selected" : ""}`} onClick={() => setVisualStyle("mono")}><span><strong>{t("mono")}</strong><small>{t("monoDescription")}</small></span>{visualStyle === "mono" && <Check size={16} />}</button></div></div><div className="settings-group"><div className="settings-group-heading"><span className="settings-icon"><FolderOpen size={17} /></span><span><strong>{language === "es" ? "Resultados" : "Results"}</strong><small>{language === "es" ? "Define dónde se guardan los archivos procesados." : "Choose where processed files are saved."}</small></span></div>{outputSettings ? <><div className="output-folder-control"><span className="output-folder-path" title={outputSettings.output_folder}>{outputSettings.output_folder}</span><button className="secondary-button" onClick={() => void chooseOutputFolder()} disabled={savingOutputSettings}>{language === "es" ? "Cambiar" : "Change"}</button></div><label className="subfolder-option"><span><strong>{language === "es" ? "Crear subcarpetas por tipo" : "Create subfolders by type"}</strong><small>{language === "es" ? "Organiza los resultados en PDFs, Images, Texts y Words." : "Organizes results into PDFs, Images, Texts, and Words."}</small></span><input type="checkbox" checked={outputSettings.create_subfolders} disabled={savingOutputSettings} onChange={(event) => void saveOutputSettings({ ...outputSettings, create_subfolders: event.target.checked })} /></label>{outputSettingsError && <p className="settings-error" role="alert">{outputSettingsError}</p>}</> : <p className="settings-loading">{language === "es" ? "Conecta el motor para configurar los resultados." : "Connect the engine to configure results."}</p>}</div><div className="settings-group"><div className="settings-group-heading"><span className="settings-icon"><Sun size={17} /></span><span><strong>{t("theme")}</strong><small>{t("themeDescription")}</small></span></div><div className="settings-options two-columns"><button className={`preference-option ${theme === "light" ? "selected" : ""}`} onClick={() => setTheme("light")}><span><strong><Sun size={15} />{t("light")}</strong></span>{theme === "light" && <Check size={16} />}</button><button className={`preference-option ${theme === "dark" ? "selected" : ""}`} onClick={() => setTheme("dark")}><span><strong><Moon size={15} />{t("dark")}</strong></span>{theme === "dark" && <Check size={16} />}</button></div></div><StartupSettingsPanel language={language} /><div className="settings-group"><div className="settings-group-heading"><span className="settings-icon"><Maximize2 size={17} /></span><span><strong>{editorWindowCopy.title}</strong><small>{editorWindowCopy.description}</small></span></div><div className="settings-options"><button className={`preference-option ${editorWindowMode === "dynamic" ? "selected" : ""}`} onClick={() => setEditorWindowMode("dynamic")}><span><strong>{editorWindowCopy.dynamic}</strong><small>{editorWindowCopy.dynamicDescription}</small></span>{editorWindowMode === "dynamic" && <Check size={16} />}</button><button className={`preference-option ${editorWindowMode === "maximized" ? "selected" : ""}`} onClick={() => setEditorWindowMode("maximized")}><span><strong>{editorWindowCopy.maximized}</strong><small>{editorWindowCopy.maximizedDescription}</small></span>{editorWindowMode === "maximized" && <Check size={16} />}</button><button className={`preference-option ${editorWindowMode === "unchanged" ? "selected" : ""}`} onClick={() => setEditorWindowMode("unchanged")}><span><strong>{editorWindowCopy.unchanged}</strong><small>{editorWindowCopy.unchangedDescription}</small></span>{editorWindowMode === "unchanged" && <Check size={16} />}</button></div></div></div> : <McpSettingsPanel language={language} engineConnected={engineState === "online"} />}</section></div>}
 
       {stage === "dashboard" && engineState === "offline" && <section className="engine-error-card"><CircleAlert size={30} /><div><p className="eyebrow">{t("engineUnavailableEyebrow")}</p><h2>{t("engineUnavailableTitle")}</h2><p>{t("engineUnavailableDescription")}</p>{diagnostics && <dl className="diagnostic-list"><div><dt>{t("catalog")}</dt><dd>{diagnostics.catalogCount} {t("tools")} · {t("audio")} {diagnostics.audioAvailable ? t("available") : t("unavailable")}</dd></div><div><dt>{t("bridge")}</dt><dd>{diagnostics.bridgeReady ? t("responded") : t("notConfirmed")}</dd></div><div><dt>{t("python")}</dt><dd title={diagnostics.pythonExecutable}>{diagnostics.pythonExecutable}</dd></div></dl>}</div><button className="primary-button" onClick={() => void loadTools()} disabled={loading}><RotateCcw size={17} />{t("retry")}</button></section>}
 
   {stage === "dashboard" && engineState === "online" && mode === "directed" && !selectedTool && <section className="workspace-card directed-tools-card"><div className="section-heading"><div><p className="eyebrow">{t("stepOne")}</p><h2>{t("chooseTool")}</h2></div><span className="tool-count">{toolCountLabel(tools.length)}</span></div><div className="guided-tools-scroll"><div className="tool-tabs" role="tablist" aria-label={t("fileTypes")}>{guidedCategories.map((category) => <button className={`tool-tab ${activeDirectedCategory === category ? "active" : ""}`} id={`tool-tab-${category}`} key={category} role="tab" aria-selected={activeDirectedCategory === category} aria-controls={`tool-panel-${activeDirectedCategory}`} onClick={() => setDirectedCategory(category)}>{categoryLabel(category)}</button>)}</div>{(() => { const categoryTools = guidedCatalog.filter((tool) => tool.category === activeDirectedCategory); const editors = categoryTools.filter((tool) => tool.execution_mode === "editor"); const tools = categoryTools.filter((tool) => tool.execution_mode !== "editor"); return <div className="guided-tool-groups" id={`tool-panel-${activeDirectedCategory}`} role="tabpanel" aria-labelledby={`tool-tab-${activeDirectedCategory}`}>{editors.length > 0 && <section className="guided-tool-group editor-group" aria-labelledby="guided-editors-heading"><div className="guided-tool-group-heading" id="guided-editors-heading"><span className="guided-tool-group-icon"><PenLine size={15} /></span><span><strong>{t("editors")}</strong><small>{toolCountLabel(editors.length)}</small></span></div><div className="tab-panel">{renderGuidedToolRows(editors)}</div></section>}{tools.length > 0 && <section className="guided-tool-group tools-group" aria-labelledby="guided-tools-heading"><div className="guided-tool-group-heading" id="guided-tools-heading"><span className="guided-tool-group-icon"><Layers3 size={15} /></span><span><strong>{t("tools")}</strong><small>{toolCountLabel(tools.length)}</small></span></div><div className="tab-panel">{renderGuidedToolRows(tools)}</div></section>}</div>; })()}</div></section>}
-       {stage === "dashboard" && engineState === "online" && (mode === "automatic" || selectedTool) && <section className={`drop-card ${dragging ? "drag-active" : ""}`}><div className="drop-icon"><FolderOpen size={27} /></div><h2>{selectedTool ? `${t("filesFor")} ${toolCopy(selectedTool).label}` : t("dragFiles")}</h2><p>{selectedTool ? `${selectedTool.extensions.join(", ")} · ${selectedTool.min_files}${selectedTool.max_files ? `–${selectedTool.max_files}` : "+"} ${selectedTool.min_files === 1 && selectedTool.max_files === 1 ? t("fileSingular") : t("filePlural")}` : t("selectFilesHint")}</p><button className="primary-button" onClick={() => void pickFiles()} disabled={loading || engineState !== "online"}><FileInput size={18} />{t("selectFiles")}</button><div className="drop-hint"><Settings2 size={15} /> {t("dropHint")}</div>{!selectedTool && youtubeTool && <form className="youtube-quick-action" onSubmit={(event) => { event.preventDefault(); startYoutubeFromAutomatic(); }}><div className="youtube-quick-heading"><ExternalLink size={15} /><span><strong>{language === "es" ? "¿Tienes un enlace de video?" : "Have a video link?"}</strong><small>{language === "es" ? "Pega aquí una URL compatible para descargarlo." : "Paste a supported URL here to download it."}</small></span></div><div className="youtube-quick-controls"><input type="url" value={youtubeUrl} onChange={(event) => setYoutubeUrl(event.target.value)} placeholder="https://…" aria-label={getParameterLabel("url", language)} /><button className="secondary-button" type="submit" disabled={loading || !youtubeUrl.trim()}>{language === "es" ? "Usar URL" : "Use URL"}</button></div></form>}</section>}
+      {stage === "dashboard" && engineState === "online" && (mode === "automatic" || selectedTool) && <section className={`drop-card ${dragging ? "drag-active" : ""}`}><div className="drop-icon"><FolderOpen size={27} /></div><h2>{selectedTool ? `${t("filesFor")} ${toolCopy(selectedTool).label}` : t("dragFiles")}</h2><p>{selectedTool ? `${selectedTool.extensions.join(", ")} · ${selectedTool.min_files}${selectedTool.max_files ? `–${selectedTool.max_files}` : "+"} ${selectedTool.min_files === 1 && selectedTool.max_files === 1 ? t("fileSingular") : t("filePlural")}` : t("selectFilesHint")}</p><button className="primary-button" onClick={() => void pickFiles()} disabled={loading || engineState !== "online"}><FileInput size={18} />{selectedTool?.operation_id === "pdf_editor" ? (language === "es" ? "Elegir otro PDF" : "Choose another PDF") : t("selectFiles")}</button><div className="drop-hint"><Settings2 size={15} /> {t("dropHint")}</div>{selectedTool?.operation_id === "pdf_editor" && selectedFiles.length > 0 && <button className="secondary-button" onClick={() => void acceptForTool(selectedTool, selectedFiles)} disabled={loading}><FileText size={16} />{language === "es" ? `Abrir ${fileName(selectedFiles[0])}` : `Open ${fileName(selectedFiles[0])}`}</button>}{!selectedTool && youtubeTool && <form className="youtube-quick-action" onSubmit={(event) => { event.preventDefault(); startYoutubeFromAutomatic(); }}><div className="youtube-quick-heading"><ExternalLink size={15} /><span><strong>{language === "es" ? "¿Tienes un enlace de video?" : "Have a video link?"}</strong><small>{language === "es" ? "Pega aquí una URL compatible para descargarlo." : "Paste a supported URL here to download it."}</small></span></div><div className="youtube-quick-controls"><input type="url" value={youtubeUrl} onChange={(event) => setYoutubeUrl(event.target.value)} placeholder="https://…" aria-label={getParameterLabel("url", language)} /><button className="secondary-button" type="submit" disabled={loading || !youtubeUrl.trim()}>{language === "es" ? "Usar URL" : "Use URL"}</button></div></form>}{!selectedTool && recentTools.length > 0 && <section className="recent-tools-panel" aria-label={language === "es" ? "Herramientas recientes" : "Recent tools"}><div className="recent-tools-heading"><span className="settings-icon"><RotateCcw size={16} /></span><span><strong>{language === "es" ? "Herramientas recientes" : "Recent tools"}</strong><small>{language === "es" ? "Acceso rápido a las que usaste últimamente." : "Quick access to tools you used recently."}</small></span></div><div className="recent-tools-list">{recentTools.map((tool) => <button className="recent-tool-button" key={tool.operation_id} onClick={() => chooseRecentTool(tool)}><span className="tool-symbol">{tool.execution_mode === "editor" ? <PenLine size={16} /> : <Layers3 size={16} />}</span><span>{toolCopy(tool).label}</span><ArrowRight size={15} /></button>)}</div></section>}{selectedTool?.operation_id === "pdf_editor" && <section className="recent-tools-panel saved-pdf-drafts" aria-label={language === "es" ? "Progreso PDF guardado" : "Saved PDF progress"}><div className="recent-tools-heading"><span className="settings-icon"><FileText size={16} /></span><span><strong>{language === "es" ? "PDF con progreso guardado" : "PDFs with saved progress"}</strong><small>{language === "es" ? "Continúa donde lo dejaste." : "Continue where you left off."}</small></span></div>{savedPdfDrafts.length ? <div className="recent-tools-list">{savedPdfDrafts.map((draft) => <button className="recent-tool-button saved-pdf-draft-button" key={`${draft.path}:${draft.fingerprint}`} onClick={() => void acceptForTool(selectedTool, [draft.path])} disabled={loading}><span className="tool-symbol"><FileText size={16} /></span><span><strong>{fileName(draft.path)}</strong><small>{draft.savedAt ? new Date(draft.savedAt).toLocaleString(language) : (language === "es" ? "Guardado localmente" : "Saved locally")}</small></span><ArrowRight size={15} /></button>)}</div> : <p className="recent-tools-empty">{language === "es" ? "Aún no tienes progreso PDF guardado. Abre un archivo y guárdalo con Ctrl+S." : "No saved PDF progress yet. Open a file and press Ctrl+S to save it."}</p>}</section>}</section>}
 
       {stage === "tools" && <section className="workspace-card"><div className="section-heading"><div><p className="eyebrow">{t("stepTwo")}</p><h2>{t("compatibleTools")}</h2></div><span className="tool-count">{toolCountLabel(compatibleTools.length)}</span></div><div className="file-strip">{selectedFiles.map((path) => <span key={path}><FileText size={14} />{fileName(path)}</span>)}</div>{categories.length ? <div className="tool-grid">{categories.map((category) => <div className="category-group" key={category}><p className="category-label">{categoryLabel(category)}</p>{compatibleTools.filter((tool) => tool.category === category).map((tool) => { const copy = toolCopy(tool); return <button className="tool-row" key={tool.operation_id} onClick={() => chooseTool(tool)}><span className="tool-symbol"><Layers3 size={18} /></span><span><strong>{copy.label}</strong><small>{copy.description}</small></span><ArrowRight size={17} /></button>; })}</div>)}</div> : <div className="empty-state"><CircleAlert size={22} /><p>{t("noCompatible")}</p></div>}<div className="directed-next"><button className="secondary-button" onClick={resetFlow}><ArrowLeft size={16} />{t("changeFiles")}</button><span>{t("selectToolToContinue")}</span></div></section>}
 
-      {stage === "config" && selectedTool && <section className="workspace-card config-card"><div className="section-heading"><div><p className="eyebrow">{t("stepThree")} · {toolCopy(selectedTool).category}</p><h2>{toolCopy(selectedTool).label}</h2><p className="section-description">{toolCopy(selectedTool).description}</p></div><span className="tool-symbol large-symbol"><Settings2 size={20} /></span></div><div className="file-strip">{selectedFiles.map((path) => <span key={path}><FileText size={14} />{fileName(path)}</span>)}</div>{selectedTool.operation_id === "crop_image" && <section className="crop-editor" aria-live="polite"><div className="crop-editor-heading"><div><p className="eyebrow">{cropCopy.title}</p><p className="crop-editor-description">{cropCopy.description}</p></div>{cropPreview && <span className="crop-original-size">{cropCopy.dimensions} · {cropPreview.width} × {cropPreview.height}px</span>}</div>{cropPreviewLoading && <div className="crop-preview-status"><LoaderCircle size={16} className="spin" />{cropCopy.loading}</div>}{!cropPreviewLoading && cropPreviewError && <div className="crop-preview-status crop-preview-status-error"><CircleAlert size={16} /><span><strong>{cropCopy.error}</strong><small>{cropPreviewError}</small></span></div>}{cropPreview && <CropPreview preview={cropPreview} crop={cropRect} language={language} onCropChange={(next) => setParameters((current) => ({ ...current, ...next }))} />}{cropPreview && <p className="crop-selection-readout">X {Math.round(cropRect.x)} · Y {Math.round(cropRect.y)} · {Math.round(cropRect.width)} × {Math.round(cropRect.height)} px</p>}</section>}{selectedTool.operation_id === "audio_to_text" && <section className="dependency-checker" aria-live="polite"><div className="dependency-heading"><div><p className="eyebrow">{audioCopy.eyebrow}</p><h3>{audioCopy.title}</h3><p>{audioCopy.description}</p></div>{audioDependencyState?.ok && <CircleCheck size={22} className="dependency-ready-icon" />}</div>{checkingAudioDependencies ? <div className="dependency-loading"><LoaderCircle size={16} className="spin" />{audioCopy.refresh}…</div> : <div className="dependency-list">{(audioDependencyState?.dependencies || [{ id: "whisper", installed: false, details: "", installable: true }, { id: "ffmpeg", installed: false, details: "", installable: true }]).map((dependency) => <div className={`dependency-row ${dependency.installed ? "installed" : "missing"}`} key={dependency.id}><span className="dependency-status">{dependency.installed ? <Check size={15} /> : <CircleAlert size={15} />}</span><span><strong>{dependency.id === "whisper" ? "Whisper" : "FFmpeg"}</strong><small>{dependency.installed ? audioCopy.installed : audioCopy.missing}</small></span></div>)}</div>}{audioDependencyState?.ok ? <p className="dependency-ready"><CircleCheck size={15} />{audioCopy.ready}</p> : <div className="dependency-actions">{audioDependencyState?.installable !== false ? <button className="primary-button" onClick={() => void installAudio()} disabled={installingAudioDependencies || checkingAudioDependencies}>{installingAudioDependencies ? <><LoaderCircle size={16} className="spin" />{audioCopy.installing}</> : <><Wrench size={16} />{audioCopy.install}</>}</button> : <p className="dependency-unavailable">{audioCopy.unavailable}</p>}<button className="secondary-button" onClick={() => void refreshAudioDependencies()} disabled={installingAudioDependencies || checkingAudioDependencies}><RotateCcw size={15} />{audioCopy.refresh}</button></div>}</section>}{selectedTool.operation_id !== "audio_to_text" && (toolCopy(selectedTool).dependency || selectedTool.dependency_hint) && <p className="inline-hint"><CircleAlert size={15} /> {toolCopy(selectedTool).dependency || selectedTool.dependency_hint}</p>}<div className="config-form">{selectedTool.parameters.length ? selectedTool.parameters.map((name) => <label key={name}><span>{getParameterLabel(name, language)}</span>{renderParameter(name)}</label>) : <div className="no-params"><Check size={18} /> {t("noConfig")}</div>}</div><div className="directed-next"><button className="secondary-button" onClick={() => setStage(mode === "automatic" ? "tools" : "dashboard")}><ArrowLeft size={16} />{t("back")}</button><button className="primary-button" onClick={() => void runOperation()} disabled={running || engineState !== "online" || !audioReady}><Play size={17} />{t("execute")}</button></div></section>}
+      {stage === "config" && selectedTool && <section className="workspace-card config-card"><div className="section-heading"><div><p className="eyebrow">{t("stepThree")} · {toolCopy(selectedTool).category}</p><h2>{toolCopy(selectedTool).label}</h2><p className="section-description">{toolCopy(selectedTool).description}</p></div><span className="tool-symbol large-symbol"><Settings2 size={20} /></span></div><div className="file-strip">{selectedFiles.map((path) => <span key={path}><FileText size={14} />{fileName(path)}</span>)}</div>{selectedTool.operation_id === "crop_image" && <section className="crop-editor" aria-live="polite"><div className="crop-editor-heading"><div><p className="eyebrow">{cropCopy.title}</p><p className="crop-editor-description">{cropCopy.description}</p></div>{cropPreview && <span className="crop-original-size">{cropCopy.dimensions} · {cropPreview.width} × {cropPreview.height}px</span>}</div>{cropPreviewLoading && <div className="crop-preview-status"><LoaderCircle size={16} className="spin" />{cropCopy.loading}</div>}{!cropPreviewLoading && cropPreviewError && <div className="crop-preview-status crop-preview-status-error"><CircleAlert size={16} /><span><strong>{cropCopy.error}</strong><small>{cropPreviewError}</small></span></div>}{cropPreview && <CropPreview preview={cropPreview} crop={cropRect} language={language} onCropChange={(next) => setParameters((current) => ({ ...current, ...next }))} />}{cropPreview && <p className="crop-selection-readout">X {Math.round(cropRect.x)} · Y {Math.round(cropRect.y)} · {Math.round(cropRect.width)} × {Math.round(cropRect.height)} px</p>}</section>}{videoDependencyPanel}{selectedTool.operation_id === "audio_to_text" && <section className="dependency-checker" aria-live="polite"><div className="dependency-heading"><div><p className="eyebrow">{audioCopy.eyebrow}</p><h3>{audioCopy.title}</h3><p>{audioCopy.description}</p></div>{audioDependencyState?.ok && <CircleCheck size={22} className="dependency-ready-icon" />}</div>{checkingAudioDependencies ? <div className="dependency-loading"><LoaderCircle size={16} className="spin" />{audioCopy.refresh}…</div> : <div className="dependency-list">{(audioDependencyState?.dependencies || [{ id: "whisper", installed: false, details: "", installable: true }, { id: "ffmpeg", installed: false, details: "", installable: true }]).map((dependency) => <div className={`dependency-row ${dependency.installed ? "installed" : "missing"}`} key={dependency.id}><span className="dependency-status">{dependency.installed ? <Check size={15} /> : <CircleAlert size={15} />}</span><span><strong>{dependency.id === "whisper" ? "Whisper" : "FFmpeg"}</strong><small>{dependency.installed ? audioCopy.installed : audioCopy.missing}</small></span></div>)}</div>}{audioDependencyState?.ok ? <p className="dependency-ready"><CircleCheck size={15} />{audioCopy.ready}</p> : <div className="dependency-actions">{audioDependencyState?.installable !== false ? <button className="primary-button" onClick={() => void installAudio()} disabled={installingAudioDependencies || checkingAudioDependencies}>{installingAudioDependencies ? <><LoaderCircle size={16} className="spin" />{audioCopy.installing}</> : <><Wrench size={16} />{audioCopy.install}</>}</button> : <p className="dependency-unavailable">{audioCopy.unavailable}</p>}<button className="secondary-button" onClick={() => void refreshAudioDependencies()} disabled={installingAudioDependencies || checkingAudioDependencies}><RotateCcw size={15} />{audioCopy.refresh}</button></div>}</section>}{selectedTool.operation_id !== "audio_to_text" && (toolCopy(selectedTool).dependency || selectedTool.dependency_hint) && <p className="inline-hint"><CircleAlert size={15} /> {toolCopy(selectedTool).dependency || selectedTool.dependency_hint}</p>}<div className="config-form">{selectedTool.parameters.length ? selectedTool.parameters.map((name) => <label key={name}><span>{getParameterLabel(name, language)}</span>{renderParameter(name)}</label>) : <div className="no-params"><Check size={18} /> {t("noConfig")}</div>}</div><div className="directed-next"><button className="secondary-button" onClick={() => setStage(mode === "automatic" ? "tools" : "dashboard")}><ArrowLeft size={16} />{t("back")}</button><button className="primary-button" onClick={() => void runOperation()} disabled={running || engineState !== "online" || !audioReady || !videoReady}><Play size={17} />{t("execute")}</button></div></section>}
 
-      {stage === "processing" && <section className="workspace-card processing-card"><div className="processing-icon"><LoaderCircle size={28} className="spin" /></div><p className="eyebrow accent">{t("processing")}</p><h2>{selectedTool ? toolCopy(selectedTool).label : t("processing")}</h2><p className="hero-copy">{t("engineWorking")}</p><button className="secondary-button console-toggle" onClick={() => setConsoleVisible((visible) => !visible)}><Terminal size={15} />{consoleVisible ? t("hideConsole") : t("showConsole")}</button>{consoleVisible && <pre className="process-console" aria-live="polite">{consoleLines.length ? consoleLines.join("\n") : t("waitingProcess")}</pre>}<div className="progress-track"><span style={{ width: `${progress}%` }} /></div><div className="progress-meta"><span>{progress}% {t("completedPercent")}</span><button className="secondary-button danger-button" onClick={() => void cancelRunningOperation()} disabled={!running}><Square size={14} />{t("cancel")}</button></div></section>}
+      {stage === "processing" && <section className="workspace-card processing-card"><div className="processing-icon"><LoaderCircle size={28} className="spin" /></div><p className="eyebrow accent">{t("processing")}</p><h2>{selectedTool ? toolCopy(selectedTool).label : t("processing")}</h2><p className="hero-copy">{t("engineWorking")}</p><button className="secondary-button console-toggle" onClick={() => setConsoleVisible((visible) => !visible)}><Terminal size={15} />{consoleVisible ? t("hideConsole") : t("showConsole")}</button>{consoleVisible && <pre className="process-console" aria-live="polite">{consoleLines.length ? consoleLines.join("\n") : t("waitingProcess")}</pre>}<div className="progress-track"><span style={{ width: `${progress}%` }} /></div><div className="progress-meta"><span>{progress}% {t("completedPercent")}</span><button className="secondary-button danger-button" onClick={() => void cancelRunningOperation()} disabled={!running || cancelRequested}>{cancelRequested ? <LoaderCircle size={14} className="spin" /> : <Square size={14} />}{cancelRequested ? (language === "es" ? "Cancelando…" : "Cancelling…") : t("cancel")}</button></div></section>}
 
-      {stage === "results" && <section className="workspace-card results-card"><div className="processing-icon success-icon"><CircleCheck size={28} /></div><p className="eyebrow accent">{t("processCompleted")}</p><h2>{t("filesReady")}</h2><p className="hero-copy">{outputs.length} {t("resultsGenerated")} {selectedTool ? toolCopy(selectedTool).label : ""}.</p><div className="output-list">{outputs.map((path) => <button key={path} className="output-row" onClick={() => void openOutput(path)}><FileText size={18} /><span>{fileName(path)}<small>{path}</small></span><FolderOpen size={16} /></button>)}</div><div className="directed-next"><button className="secondary-button" onClick={resetFlow}><RotateCcw size={16} />{t("processMore")}</button>{outputs[0] && <button className="primary-button" onClick={() => void openOutput(outputs[0].replace(/[\\/][^\\/]+$/, ""))}><FolderOpen size={17} />{t("openFolder")}</button>}</div></section>}
+      {stage === "results" && <section className="workspace-card results-card"><div className="processing-icon success-icon"><CircleCheck size={28} /></div><p className="eyebrow accent">{t("processCompleted")}</p><h2>{t("filesReady")}</h2><p className="hero-copy">{outputs.length} {t("resultsGenerated")} {selectedTool ? toolCopy(selectedTool).label : ""}.</p><div className="output-list">{outputs.map((path) => <div key={path} className="output-row"><button type="button" className="output-file-main" onClick={() => void openOutput(path)} title={t("openFile")}><FileText size={18} /><span>{fileName(path)}<small>{path}</small></span></button><div className="output-actions"><button type="button" className="output-action" onClick={() => void openOutputFolder(path)} title={t("openFolder")} aria-label={`${t("openFolder")}: ${fileName(path)}`}><FolderOpen size={17} /></button><button type="button" className="output-action" onClick={() => void openOutput(path)} title={t("openFile")} aria-label={`${t("openFile")}: ${fileName(path)}`}><ExternalLink size={16} /></button></div></div>)}</div><div className="directed-next"><button className="secondary-button" onClick={resetFlow}><RotateCcw size={16} />{t("processMore")}</button>{outputs[0] && <button className="primary-button" onClick={() => void openOutputFolder(outputs[0])}><FolderOpen size={17} />{t("openFolder")}</button>}</div></section>}
 
       </div>
       <footer className="footer-note"><LoaderCircle size={14} /> {engineState === "online" ? t("connectedFlow") : t("offlineFlow")}</footer>

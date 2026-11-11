@@ -3,8 +3,11 @@ Procesador de operaciones con archivos PDF.
 Incluye: fusión, división, compresión, extracción, marcas de agua, conversiones.
 """
 import io
+import logging
+import os
+import tempfile
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 import pypdf
 from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen import canvas
@@ -175,6 +178,17 @@ class PDFProcessor:
                     base_image = doc.extract_image(xref)
                     image_bytes = base_image["image"]
                     image_ext = base_image["ext"]
+
+                    # PDFs often store transparency as a separate soft mask.
+                    # Recombine it with the image and save as PNG to retain alpha.
+                    smask_xref = int(base_image.get("smask", 0) or (img[1] if len(img) > 1 else 0))
+                    if smask_xref > 0:
+                        image_pixmap = fitz.Pixmap(doc, xref)
+                        mask_pixmap = fitz.Pixmap(doc, smask_xref)
+                        image_bytes = fitz.Pixmap(image_pixmap, mask_pixmap).tobytes("png")
+                        image_ext = "png"
+
+                    image_ext = PDFProcessor._detect_image_extension(image_bytes, image_ext)
                     
                     image_path = output_folder / f"{input_path.stem}_page{page_num + 1}_img{img_index + 1}.{image_ext}"
                     
@@ -187,6 +201,32 @@ class PDFProcessor:
             return extracted_images
         except Exception as e:
             raise Exception(f"Error al extraer imágenes: {str(e)}")
+
+    @staticmethod
+    def _detect_image_extension(image_bytes: bytes, fallback: str) -> str:
+        """Prefer the image format encoded in the extracted bytes over PDF metadata."""
+        try:
+            from PIL import Image as PillowImage
+
+            with PillowImage.open(io.BytesIO(image_bytes)) as image:
+                detected_format = image.format
+        except Exception:
+            detected_format = None
+
+        extensions = {
+            "JPEG": "jpg",
+            "PNG": "png",
+            "GIF": "gif",
+            "TIFF": "tiff",
+            "BMP": "bmp",
+            "WEBP": "webp",
+            "ICO": "ico",
+            "JPEG2000": "jp2",
+        }
+        fallback_extension = fallback.lower().lstrip(".")
+        if fallback_extension == "jpeg":
+            fallback_extension = "jpg"
+        return extensions.get(detected_format or "", fallback_extension)
     
     @staticmethod
     def add_watermark(input_path: Path, output_path: Path, 
@@ -275,27 +315,157 @@ class PDFProcessor:
             raise Exception(f"Error al añadir imagen: {str(e)}")
     
     @staticmethod
-    def pdf_to_word(input_path: Path, output_path: Path) -> Path:
+    def pdf_to_word(
+        input_path: Path,
+        output_path: Path,
+        progress_callback: Optional[Callable[[int], None]] = None,
+        cancellation_token=None,
+        status_callback: Optional[Callable[[str], None]] = None,
+    ) -> Path:
         """
         Convierte un PDF a documento Word (.docx).
         
         Args:
             input_path: Ruta del PDF
             output_path: Ruta del archivo DOCX
+            progress_callback: Notifica el avance entre 0 y 100.
+            cancellation_token: Detiene la conversión entre páginas.
+            status_callback: Describe la etapa de conversión actual.
         
         Returns:
             Path del archivo convertido
         """
+        converter = None
+        temporary_output = None
+
+        def report_progress(value: int) -> None:
+            if progress_callback:
+                progress_callback(max(0, min(100, int(value))))
+
+        def report_status(message: str) -> None:
+            if status_callback:
+                status_callback(message)
+
+        def check_cancelled() -> None:
+            if cancellation_token:
+                cancellation_token.raise_if_cancelled()
+
         try:
+            from docx import Document
             from pdf2docx import Converter
-            
-            cv = Converter(str(input_path))
-            cv.convert(str(output_path))
-            cv.close()
-            
+            from pdf2docx.font.Fonts import Fonts
+            from pdf2docx.page.RawPageFactory import RawPageFactory
+
+            report_status("Abriendo el PDF…")
+            check_cancelled()
+            converter = Converter(str(input_path))
+            converter.load_pages()
+            settings = converter.default_settings
+            pages = [page for page in converter.pages if not page.skip_parsing]
+            if not pages:
+                raise ValueError("El PDF no contiene páginas para convertir.")
+
+            report_progress(3)
+            report_status("Leyendo las fuentes del documento…")
+            check_cancelled()
+            fonts = Fonts.extract(converter.fitz_doc)
+
+            raw_pages = []
+            has_selectable_text = False
+            total_pages = len(pages)
+            for index, page in enumerate(pages, start=1):
+                check_cancelled()
+                report_status(f"Analizando página {index} de {total_pages}…")
+                raw_page = RawPageFactory.create(
+                    page_engine=converter.fitz_doc[page.id],
+                    backend="PyMuPDF",
+                )
+                raw_page.restore(**settings)
+                has_selectable_text = has_selectable_text or bool(raw_page.raw_text.strip())
+                raw_page.clean_up(**settings)
+                raw_page.process_font(fonts)
+                page.width = raw_page.width
+                page.height = raw_page.height
+                page.float_images.reset().extend(raw_page.blocks.floating_image_blocks)
+                raw_pages.append(raw_page)
+                report_progress(3 + int(index * 37 / total_pages))
+
+            if not has_selectable_text:
+                raise ValueError(
+                    "No se encontró texto seleccionable. Este PDF parece escaneado y requiere OCR "
+                    "para generar un Word editable."
+                )
+
+            check_cancelled()
+            report_status("Reconociendo columnas y estructura…")
+            type(converter.pages)._parse_document(raw_pages)
+            for index, (page, raw_page) in enumerate(zip(pages, raw_pages), start=1):
+                check_cancelled()
+                page.margin = raw_page.calculate_margin(**settings)
+                page.sections.extend(raw_page.parse_section(**settings))
+                report_progress(40 + int(index * 10 / total_pages))
+
+            parsed_pages = []
+            for index, page in enumerate(pages, start=1):
+                check_cancelled()
+                report_status(f"Convirtiendo texto y elementos de la página {index} de {total_pages}…")
+                try:
+                    page.parse(**settings)
+                    parsed_pages.append(page)
+                except Exception as page_error:
+                    if settings["raw_exceptions"] or settings["debug"] or not settings["ignore_page_error"]:
+                        raise RuntimeError(f"Error al analizar la página {page.id + 1}: {page_error}") from page_error
+                    logging.getLogger(__name__).error(
+                        "Se omitió la página %s por un error de conversión: %s",
+                        page.id + 1,
+                        page_error,
+                    )
+                report_progress(50 + int(index * 35 / total_pages))
+
+            check_cancelled()
+            if not parsed_pages:
+                raise ValueError("No se pudo convertir ninguna página del PDF.")
+
+            report_status("Generando el documento Word editable…")
+            document = Document()
+            for index, page in enumerate(parsed_pages, start=1):
+                check_cancelled()
+                try:
+                    page.make_docx(document)
+                except Exception as page_error:
+                    if settings["raw_exceptions"] or settings["debug"] or not settings["ignore_page_error"]:
+                        raise RuntimeError(f"Error al generar la página {page.id + 1}: {page_error}") from page_error
+                    logging.getLogger(__name__).error(
+                        "Se omitió la página %s al crear el DOCX: %s",
+                        page.id + 1,
+                        page_error,
+                    )
+                report_progress(85 + int(index * 10 / len(parsed_pages)))
+
+            check_cancelled()
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            handle, temporary_name = tempfile.mkstemp(
+                prefix=f".{output_path.stem}_",
+                suffix=".docx",
+                dir=str(output_path.parent),
+            )
+            os.close(handle)
+            temporary_output = Path(temporary_name)
+            report_status("Guardando el archivo DOCX…")
+            document.save(str(temporary_output))
+            check_cancelled()
+            temporary_output.replace(output_path)
+            temporary_output = None
+            report_progress(100)
+            report_status("Conversión completada.")
             return output_path
         except Exception as e:
-            raise Exception(f"Error al convertir PDF a Word: {str(e)}")
+            raise Exception(f"Error al convertir PDF a Word: {str(e)}") from e
+        finally:
+            if converter is not None:
+                converter.close()
+            if temporary_output is not None:
+                temporary_output.unlink(missing_ok=True)
     
     @staticmethod
     def images_to_pdf(image_paths: List[Path], output_path: Path) -> Path:

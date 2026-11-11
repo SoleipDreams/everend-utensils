@@ -4,7 +4,7 @@
 
 <h1 align="center">Everend Utensils</h1>
 
-![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/PySide6-6.6%2B-41CD52?logo=qt&logoColor=white)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-green)
 
@@ -16,14 +16,24 @@ Suite Open Source de utilidades locales para documentos PDF, imágenes y audio. 
 - **Editor PDF:** previsualización local, edición no destructiva, texto, imágenes, anotaciones, formularios, páginas y firma digital PAdES con P12/PFX.
 - **Imágenes:** redimensionar, mejorar con IA mediante Real-ESRGAN, comprimir, recortar, convertir formatos y crear PDF desde varias imágenes.
 - **Audio:** transcribir MP3, WAV, OPUS, OGG, M4A, AAC o FLAC con Whisper local (opcional).
-- **Videos:** descargar videos individuales autorizados desde proveedores compatibles con `yt-dlp` en MP4 o WebM (opcional).
+- **Videos:** convertir videos entre MP4, MOV, MKV, WebM y AVI con perfiles H.264 o ProRes para edición; descargar videos individuales autorizados con `yt-dlp` (opcional).
 - **Flujo de trabajo:** arrastrar y soltar, filtrado por compatibilidad, progreso, cancelación y carpetas de salida organizadas.
+- **MCP local:** operaciones por STDIO o Streamable HTTP en loopback, con carpetas aprobadas, cola FIFO e historial compartido.
 
-La aplicación procesa los archivos localmente. La transcripción descarga el modelo de Whisper la primera vez y requiere FFmpeg.
+La aplicación procesa los archivos localmente. La transcripción descarga el modelo de Whisper la primera vez y requiere FFmpeg. La conversión de video usa FFmpeg y puede instalarlo desde la interfaz.
+
+## Descargar para Windows
+
+Descarga la versión portable para Windows x64 desde el [Release 0.1.0-alpha.1](https://github.com/SoleipDreams/everend-utensils/releases/tag/v0.1.0-alpha.1):
+
+- **Ligera** (76.71 MB): funciones PDF e imagen y descarga de videos. FFmpeg se puede añadir con el ZIP opcional del release.
+- **Completa** (364.03 MB): añade transcripción Whisper, FFmpeg y conversión de PDF a Word.
+
+Extrae el ZIP y ejecuta `Everend Utensils.exe`. Windows puede requerir Microsoft Edge WebView2 Runtime.
 
 ## Inicio rápido
 
-Requisitos: Python 3.10 o superior.
+Requisitos: Python 3.11 o superior.
 
 ```bash
 git clone <URL_DEL_REPOSITORIO>
@@ -52,6 +62,16 @@ pip install -e ".[audio]"
 
 Instala FFmpeg con el gestor de paquetes de tu sistema o consulta [INSTALL_AUDIO.md](INSTALL_AUDIO.md). En Windows, la distribución empaquetada puede incluirlo en `resources/ffmpeg/`.
 
+### Conversión de video
+
+La conversión es local y requiere FFmpeg. Si no está disponible en el sistema o en la distribución, la herramienta ofrece instalarlo automáticamente. También puedes instalar el binario portátil con:
+
+```bash
+pip install -e ".[video]"
+```
+
+MP4 usa H.264 para una reproducción compatible; el perfil **Edición · ProRes 422** genera un MOV intermedio de mayor tamaño para trabajar en un editor.
+
 ### Descarga de videos opcional
 
 ```bash
@@ -70,6 +90,8 @@ python -m unittest discover -s tests -v
 El entorno virtual local debe vivir en `.venv/` y los resultados generados en `output/`; ambos están excluidos de Git. En Windows también puedes usar `dev_everend_utensils.bat` para lanzar la aplicación desde el entorno del proyecto.
 
 Consulta [CONTRIBUTING.md](CONTRIBUTING.md), [docs/architecture.md](docs/architecture.md) y [docs/roadmap.md](docs/roadmap.md) antes de añadir una utilidad.
+
+Para configurar clientes MCP y el servicio local, consulta [docs/mcp.md](docs/mcp.md).
 
 ## Estructura
 

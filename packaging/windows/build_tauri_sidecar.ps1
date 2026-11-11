@@ -24,9 +24,18 @@ New-Item -ItemType Directory -Force -Path $BuildRoot, $WorkDirectory, $SpecDirec
     --hidden-import pyhanko.sign.signers.pdf_signer `
     --hidden-import pyhanko.sign.validation `
     --hidden-import pyhanko_certvalidator `
+    --hidden-import mcp.server.stdio `
+    --hidden-import mcp.server.lowlevel `
+    --hidden-import mcp.server.streamable_http `
+    --hidden-import uvicorn `
     --hidden-import imageio_ffmpeg `
     --hidden-import yt_dlp `
     --collect-all yt_dlp `
+    --collect-all mcp.server `
+    --collect-all mcp_types `
+    --collect-all uvicorn `
+    --collect-all starlette `
+    --collect-all sse_starlette `
     --collect-binaries imageio_ffmpeg `
     --collect-data imageio_ffmpeg `
     (Join-Path $PSScriptRoot "bridge_entry.py")

@@ -1,15 +1,93 @@
-# Hoja de ruta
+# Hoja de ruta de ampliaciones
 
-## Próximo
+## Objetivo
+
+Ampliar Everend Utensils con herramientas útiles para PDF, imágenes, audio y video, manteniendo el procesamiento local y reutilizando el núcleo de operaciones existente.
+
+## Punto de retomada: funciones para toda la aplicación
+
+La siguiente etapa debería empezar por las funciones transversales. Estas forman una base común para trabajar con varias operaciones, guardar ajustes y retomar tareas sin recorrer de nuevo toda la interfaz.
+
+### 1. Presets
+
+- Guardar parámetros por operación con un nombre propio.
+- Crear, editar, duplicar y eliminar presets.
+- Incluir algunos presets iniciales, por ejemplo, «Comprimir para correo» o «Transcribir en español».
+- Permitir aplicar un preset a un archivo o a un grupo de archivos.
+
+### 2. Historial
+
+- Guardar fecha, operación, estado, duración y rutas de entrada y salida de cada trabajo.
+- Permitir abrir el resultado o su carpeta desde el historial.
+- Volver a ejecutar una operación con los mismos parámetros; si falta el archivo original, pedir que se seleccione de nuevo.
+- Permitir borrar el historial y conservar sus registros en almacenamiento local.
+- Guardar metadatos de trabajo, no copias del contenido de los archivos.
+
+### 3. Colas de trabajo
+
+- Añadir varios trabajos y archivos a una cola.
+- Mostrar estado por trabajo: pendiente, procesando, completado, cancelado o con error.
+- Permitir cambiar el orden, cancelar un trabajo pendiente o detener el que está en curso.
+- Empezar con procesamiento secuencial para mantener un uso predecible de memoria y CPU; evaluar concurrencia más adelante.
+- Reintentar trabajos fallidos desde su registro.
+
+### 4. Acceso rápido
+
+- Marcar operaciones como favoritas y mostrar las más usadas.
+- Fijar presets para iniciar un flujo de trabajo con pocos pasos.
+- Ofrecer acceso a trabajos recientes y a sus resultados.
+- Permitir repetir la última operación conservando sus parámetros, con confirmación cuando corresponda.
+
+### Base compartida
+
+Antes de separar estas funciones, definir un registro local común de trabajo con identificador, operación, parámetros, archivos, estado, progreso, marcas de tiempo, resultado y error. La cola y el historial deben apoyarse en ese registro para que el estado no se duplique. Las operaciones seguirán usando el contrato `OperationRequest` / `OperationResult`.
+
+## Ampliaciones por apartado
+
+### PDF
+
+- OCR para hacer buscables los documentos escaneados.
+- Organizador de páginas para rotar, reordenar, borrar y extraer páginas o rangos concretos.
+- Redacción segura para eliminar permanentemente texto sensible, no solo cubrirlo visualmente.
+- Exportación de tablas de PDF a Excel.
+
+### Imágenes
+
+- Procesamiento por lotes para redimensionar, comprimir o convertir varias imágenes con los mismos ajustes.
+- Quitar o cambiar fondos con procesamiento local.
+- Limpiar metadatos EXIF antes de compartir una imagen.
+- Comparar la imagen original con el resultado de la mejora o el recorte.
+
+### Audio
+
+- Exportar transcripciones con marcas de tiempo a SRT y VTT.
+- Identificar hablantes y separar sus intervenciones.
+- Procesar varios audios en una cola.
+- Reducir ruido antes de transcribir.
+
+### Video
+
+- Recortar segmentos sin convertir todo el archivo cuando el formato lo permita.
+- Extraer la pista de audio a MP3 o WAV.
+- Convertir entre MP4, MOV, MKV, WebM y AVI con perfiles compatibles y ProRes para edición.
+- Comprimir con controles sencillos de calidad y tamaño.
+- Extraer subtítulos o crear archivos SRT y VTT.
+
+## Orden sugerido de trabajo
+
+1. Definir y persistir el registro común de trabajos.
+2. Añadir presets y permitir aplicarlos al flujo actual.
+3. Construir la cola secuencial con progreso, cancelación y reintento.
+4. Añadir el historial a partir de los mismos registros de la cola.
+5. Incorporar favoritos, presets fijados y acceso a resultados recientes.
+6. Continuar con las ampliaciones específicas de PDF, imágenes, audio y video.
+
+## Otras tareas ya contempladas
 
 - Añadir rotación, filtros y metadatos de imagen al registro visible en la GUI.
 - Completar cobertura de pruebas para errores, cancelación y nombres de salida.
 - Añadir una CLI opcional para automatizar operaciones por lotes.
+- Diseñar un sistema de plugins para que nuevas herramientas no requieran editar un único registro central.
+- Preparar publicaciones firmadas para Windows y builds reproducibles para macOS y Linux.
 
-## Después
-
-- Sistema de plugins para que nuevas herramientas no requieran editar un único registro central.
-- Perfiles de procesamiento reutilizables.
-- Publicaciones firmadas para Windows y builds reproducibles para macOS/Linux.
-
-Las nuevas utilidades deben seguir siendo locales por defecto, explicar sus dependencias y conservar el contrato `OperationRequest` / `OperationResult`.
+Las dependencias opcionales deben seguir indicando claramente qué instalan y cuándo se necesitan. Las nuevas funciones deben mantener el procesamiento local como comportamiento predeterminado.

@@ -9,6 +9,7 @@ from ..processors.audio_processor import AudioProcessor
 from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
 from ..processors.video_downloader import VideoDownloader
+from ..processors.video_converter import VideoConverter
 from ..utils.file_manager import OutputManager as FileManager
 
 
@@ -22,12 +23,14 @@ class OperationService:
         image_processor: Optional[ImageProcessor] = None,
         audio_processor: Optional[AudioProcessor] = None,
         youtube_processor: Optional[VideoDownloader] = None,
+        video_converter: Optional[VideoConverter] = None,
     ) -> None:
         self.file_manager = file_manager
         self.pdf_processor = pdf_processor or PDFProcessor()
         self.image_processor = image_processor or ImageProcessor()
         self.audio_processor = audio_processor or AudioProcessor()
         self.youtube_processor = youtube_processor or VideoDownloader()
+        self.video_converter = video_converter or VideoConverter()
 
     def run(
         self,
@@ -48,6 +51,8 @@ class OperationService:
             raise FileNotFoundError(f"No se encontró el archivo: {missing[0]}")
         if request.operation_id == "audio_to_text":
             self._validate_audio_dependencies()
+        elif request.operation_id == "convert_video":
+            self._validate_video_dependencies()
 
         output_root = Path(request.output_folder or self.file_manager.base_output)
         output_root.mkdir(parents=True, exist_ok=True)
@@ -82,6 +87,48 @@ class OperationService:
             )
             outputs = [Path(result["output_path"])]
             metadata.update({key: value for key, value in result.items() if key != "output_path"})
+        elif operation == "convert_video":
+            container = str(params.get("container", "mp4")).strip().lower().lstrip(".")
+            profile = str(params.get("profile", "compatible")).strip().lower()
+            if container not in VideoConverter.OUTPUT_CONTAINERS:
+                raise ValueError(f"Contenedor de video no compatible: {container}")
+            if profile not in {"compatible", "editing"}:
+                raise ValueError(f"Perfil de video no compatible: {profile}")
+            if profile == "editing" and container != "mov":
+                raise ValueError("El perfil ProRes para edición requiere el contenedor MOV.")
+            outputs = []
+            total_files = len(files)
+            for file_index, input_file in enumerate(files):
+                token.raise_if_cancelled()
+                output = self.file_manager.get_output_path(
+                    "video",
+                    self.file_manager.generate_filename(input_file.stem, "convertido", f".{container}"),
+                )
+                suffix = 2
+                while output.exists():
+                    output = output.with_name(f"{output.stem}_{suffix}{output.suffix}")
+                    suffix += 1
+
+                def report_video_progress(value: int) -> None:
+                    file_progress = max(0, min(100, value)) / 100
+                    batch_progress = (file_index + file_progress) / total_files
+                    self._report(progress_callback, 10 + int(batch_progress * 88))
+
+                def report_video_status(message: str) -> None:
+                    self._report_status(status_callback, f"({file_index + 1}/{total_files}) {input_file.name}: {message}")
+
+                outputs.append(
+                    self.video_converter.convert_video(
+                        input_file,
+                        output,
+                        container=container,
+                        profile=profile,
+                        progress_callback=report_video_progress,
+                        status_callback=report_video_status,
+                        cancellation_checker=token.is_cancelled,
+                    )
+                )
+            metadata.update({"container": container, "profile": profile, "files_converted": len(outputs)})
         elif operation == "merge_pdfs":
             output = self.file_manager.get_output_path("pdf", self.file_manager.generate_filename(files[0].stem, "fusionado", ".pdf"))
             outputs = [self.pdf_processor.merge_pdfs(files, output)]
@@ -110,7 +157,22 @@ class OperationService:
             outputs = [self.pdf_processor.add_watermark(files[0], output, text)]
         elif operation == "pdf_to_word":
             output = self.file_manager.get_output_path("word", self.file_manager.generate_filename(files[0].stem, "convertido", ".docx"))
-            outputs = [self.pdf_processor.pdf_to_word(files[0], output)]
+
+            def report_word_progress(value: int) -> None:
+                self._report(progress_callback, 10 + int(value * 0.88))
+
+            def report_word_status(message: str) -> None:
+                self._report_status(status_callback, message)
+
+            outputs = [
+                self.pdf_processor.pdf_to_word(
+                    files[0],
+                    output,
+                    progress_callback=report_word_progress,
+                    cancellation_token=token,
+                    status_callback=report_word_status,
+                )
+            ]
         elif operation == "pdf_to_images":
             folder = self.file_manager.get_output_directory("image")
             if self.file_manager.create_subfolders:
@@ -186,4 +248,11 @@ class OperationService:
             raise RuntimeError(
                 "La transcripción requiere: " + ", ".join(missing) + ". "
                 "Instala las dependencias o usa el instalador completo de Everend Utensils."
+            )
+
+    @staticmethod
+    def _validate_video_dependencies() -> None:
+        if not VideoConverter.dependency_status()["ok"]:
+            raise RuntimeError(
+                "La conversión de video requiere FFmpeg. Instala FFmpeg o ejecuta: pip install imageio-ffmpeg."
             )

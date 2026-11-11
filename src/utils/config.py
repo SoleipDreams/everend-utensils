@@ -84,6 +84,23 @@ class Config:
         """Establece si los resultados se separan en carpetas por tipo."""
         self.settings.setValue("create_output_subfolders", bool(enabled))
 
+    def get_mcp_http_enabled(self) -> bool:
+        """Indica si se debe iniciar el endpoint MCP local junto con el motor."""
+        return bool(self.settings.value("mcp_http_enabled", False, type=bool))
+
+    def set_mcp_http_enabled(self, enabled: bool) -> None:
+        self.settings.setValue("mcp_http_enabled", bool(enabled))
+
+    def get_mcp_http_port(self) -> int:
+        try:
+            return int(self.settings.value("mcp_http_port", 8765))
+        except (TypeError, ValueError):
+            return 8765
+
+    def set_mcp_http_port(self, port: int) -> None:
+        if 1024 <= int(port) <= 65535:
+            self.settings.setValue("mcp_http_port", int(port))
+
     @staticmethod
     def _get_default_output_folder() -> Path:
         """Devuelve una ruta escribible por el usuario en cada sistema."""

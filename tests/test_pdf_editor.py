@@ -127,6 +127,65 @@ class PDFEditorProcessorTests(unittest.TestCase):
                 self.assertTrue(widgets[0].field_flags & pymupdf.PDF_FIELD_IS_REQUIRED)
                 self.assertEqual(widgets[0].field_label, "Customer name")
 
+    def test_edit_uses_original_bounds_and_keeps_nearby_text(self):
+        with tempfile.TemporaryDirectory(prefix="everend-editor-precise-") as directory:
+            root = Path(directory)
+            source = root / "source.pdf"
+            pdf = canvas.Canvas(str(source))
+            pdf.drawString(72, 720, "Original")
+            pdf.drawString(180, 720, "Neighbor")
+            pdf.save()
+            processor = PDFEditorProcessor()
+            inspection = processor.inspect(source)
+            blocks = inspection["pages"][0]["text_blocks"]
+            block = next(item for item in blocks if "Original" in item["text"])
+            item = {
+                "id": "precise", "page_id": "source-0", "type": "edit_text",
+                "bounds": {"x": 72, "y": 150, "width": 180, "height": 30},
+                "style": {"font_size": 12, "font_name": "helv"},
+                "payload": {"text": "Changed", "original_text": block["text"], "original_bounds": [block["bounds"]]},
+            }
+            output = root / "edited.pdf"
+            processor.export(source, output, self._manifest(source, inspection, objects=[item]))
+            with pymupdf.open(output) as document:
+                text = document[0].get_text()
+                self.assertNotIn("Original", text)
+                self.assertIn("Neighbor", text)
+                self.assertIn("Changed", text)
+
+    def test_replacement_preserves_original_font_size_and_baseline(self):
+        with tempfile.TemporaryDirectory(prefix="everend-editor-metrics-") as directory:
+            root = Path(directory)
+            source = self._source(root)
+            processor = PDFEditorProcessor()
+            inspection = processor.inspect(source)
+            block = inspection["pages"][0]["text_blocks"][0]
+            item = {"id": "metrics", "page_id": "source-0", "type": "edit_text", "bounds": block["bounds"],
+                    "style": {"font_size": block["size"], "font_name": "helv"},
+                    "payload": {"text": "Replacement text", "original_text": block["text"],
+                                "original_bounds": [block["bounds"]], "original_origin": block["origin"]}}
+            output = root / "metrics.pdf"
+            processor.export(source, output, self._manifest(source, inspection, objects=[item]))
+            with pymupdf.open(output) as document:
+                span = document[0].get_text("dict")["blocks"][0]["lines"][0]["spans"][0]
+                self.assertEqual(span["text"], "Replacement text")
+                self.assertAlmostEqual(span["size"], block["size"], places=1)
+                self.assertAlmostEqual(span["origin"][1], block["origin"][1], places=1)
+
+    def test_selecting_unchanged_text_preserves_original(self):
+        with tempfile.TemporaryDirectory(prefix="everend-editor-unchanged-") as directory:
+            root = Path(directory)
+            source = self._source(root)
+            processor = PDFEditorProcessor()
+            inspection = processor.inspect(source)
+            block = inspection["pages"][0]["text_blocks"][0]
+            item = {"id": "unchanged", "page_id": "source-0", "type": "edit_text", "bounds": block["bounds"],
+                    "style": {}, "payload": {"text": block["text"], "original_text": block["text"], "original_bounds": [block["bounds"]]}}
+            output = root / "unchanged.pdf"
+            processor.export(source, output, self._manifest(source, inspection, objects=[item]))
+            with pymupdf.open(output) as document:
+                self.assertIn("Secret first page", document[0].get_text())
+
     def test_original_is_never_overwritten(self):
         with tempfile.TemporaryDirectory(prefix="everend-editor-original-") as directory:
             root = Path(directory)

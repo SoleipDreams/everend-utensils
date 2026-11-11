@@ -95,6 +95,25 @@ class OperationConfigWidget(QWidget):
             self.controls["format"] = container
             self.form_layout.addRow("Formato:", container)
             self.form_layout.addRow(QLabel("Usa esta herramienta únicamente con contenido cuya descarga tengas autorizada."))
+        elif definition.operation_id == "convert_video":
+            container = QComboBox()
+            for value, label in (("mp4", "MP4"), ("mov", "MOV"), ("mkv", "MKV"), ("webm", "WebM"), ("avi", "AVI")):
+                container.addItem(label, value)
+            profile = QComboBox()
+            profile.addItem("Compatible · estándar", "compatible")
+            profile.addItem("Edición · ProRes 422 (MOV)", "editing")
+            profile.currentIndexChanged.connect(
+                lambda _index: container.setCurrentIndex(container.findData("mov"))
+                if profile.currentData() == "editing" else None
+            )
+            container.currentIndexChanged.connect(
+                lambda _index: profile.setCurrentIndex(profile.findData("compatible"))
+                if container.currentData() != "mov" and profile.currentData() == "editing" else None
+            )
+            self.controls.update(container=container, profile=profile)
+            self.form_layout.addRow("Formato de salida:", container)
+            self.form_layout.addRow("Perfil:", profile)
+            self.form_layout.addRow(QLabel("El perfil ProRes conserva más calidad para edición y genera archivos más grandes."))
         elif definition.operation_id == "add_watermark":
             control = QLineEdit()
             control.setPlaceholderText("Ejemplo: CONFIDENCIAL")

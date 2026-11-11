@@ -6,7 +6,7 @@ PySide6>=6.6.0
 
 # PDF Processing
 pypdf>=3.17.0
-PyMuPDF>=1.23.0
+PyMuPDF>=1.24.0
 reportlab>=4.0.0
 pdf2docx>=0.5.6
 pyHanko>=0.35.0,<0.36.0
@@ -14,6 +14,9 @@ pyHanko>=0.35.0,<0.36.0
 # Image Processing
 Pillow>=10.1.0
 img2pdf>=0.5.0
+
+# MCP local (stdio y Streamable HTTP en loopback)
+mcp>=2.2.0,<3.0.0
 
 # Audio Processing & Transcription
 openai-whisper>=20231117
