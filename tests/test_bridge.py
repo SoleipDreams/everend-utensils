@@ -17,7 +17,7 @@ class BridgeProtocolTests(unittest.TestCase):
     def test_list_tools_exposes_complete_catalog(self):
         tools = list_tools()
         operation_ids = {tool["operation_id"] for tool in tools}
-        self.assertEqual(len(tools), 18)
+        self.assertEqual(len(tools), 23)
         self.assertIn("pdf_editor", operation_ids)
         editor = next(tool for tool in tools if tool["operation_id"] == "pdf_editor")
         self.assertEqual(editor["execution_mode"], "editor")

@@ -1,28 +1,43 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 
+/** pdf.js AnnotationMode.ENABLE_STORAGE: annotations follow the state kept in the document's storage. */
+const ANNOTATIONS_FROM_STORAGE = 3;
+const hiddenIds = new WeakMap<PDFDocumentProxy, string[]>();
+
+/** The storage belongs to the document, so it is updated right before each page is drawn. */
+function hideAnnotations(document: PDFDocumentProxy, ids: string[]) {
+  hiddenIds.get(document)?.forEach((id) => document.annotationStorage.remove(id));
+  ids.forEach((id) => document.annotationStorage.setValue(id, { noView: true }));
+  hiddenIds.set(document, ids);
+}
+
 type Props = {
   document: PDFDocumentProxy;
   pageIndex: number;
   scale: number;
   rotation?: number;
   className?: string;
+  /** Object numbers of the annotations to leave out, separated by commas. */
+  hidden?: string;
+  /** Draw without waiting to be on screen, for pages that are only created when they are close. */
+  eager?: boolean;
   children?: ReactNode;
   onSize?: (width: number, height: number) => void;
 };
 
-export const PDFCanvas = memo(function PDFCanvas({ document, pageIndex, scale, rotation = 0, className = "", children, onSize }: Props) {
+export const PDFCanvas = memo(function PDFCanvas({ document, pageIndex, scale, rotation = 0, className = "", hidden = "", eager = false, children, onSize }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(eager);
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host) return;
+    if (!host || eager) return;
     const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), { rootMargin: "500px" });
     observer.observe(host);
     return () => observer.disconnect();
-  }, []);
+  }, [eager]);
 
   useEffect(() => {
     if (!visible) return;
@@ -43,7 +58,8 @@ export const PDFCanvas = memo(function PDFCanvas({ document, pageIndex, scale, r
       onSize?.(viewport.width, viewport.height);
       const context = canvas.getContext("2d", { alpha: false });
       if (!context) return;
-      renderTask = page.render({ canvas, canvasContext: context, viewport, transform: pixelRatio === 1 ? undefined : [pixelRatio, 0, 0, pixelRatio, 0, 0] });
+      if (hidden) hideAnnotations(document, hidden.split(",").map((xref) => `${xref}R`));
+      renderTask = page.render({ ...(hidden ? { annotationMode: ANNOTATIONS_FROM_STORAGE } : {}), canvas, canvasContext: context, viewport, transform: pixelRatio === 1 ? undefined : [pixelRatio, 0, 0, pixelRatio, 0, 0] });
       return renderTask.promise;
     }).catch((error) => {
       if (error?.name !== "RenderingCancelledException") console.error(error);
@@ -52,7 +68,7 @@ export const PDFCanvas = memo(function PDFCanvas({ document, pageIndex, scale, r
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [document, onSize, pageIndex, rotation, scale, visible]);
+  }, [document, hidden, onSize, pageIndex, rotation, scale, visible]);
 
   return <div ref={hostRef} className={`pdf-canvas-host ${className}`}><canvas ref={canvasRef} />{children}</div>;
 });

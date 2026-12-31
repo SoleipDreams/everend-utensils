@@ -89,6 +89,7 @@ class OperationConfigWidget(QWidget):
         self.description.setText(definition.description)
         while self.form_layout.rowCount():
             self.form_layout.removeRow(0)
+        self.run_button.setEnabled(True)
 
         if definition.operation_id == "split_pdf":
             control = QSpinBox()
@@ -155,6 +156,13 @@ class OperationConfigWidget(QWidget):
             control.textChanged.connect(lambda text: self.run_button.setEnabled(bool(text.strip())))
             self.controls["watermark_text"] = control
             self.form_layout.addRow("Texto:", control)
+            self.run_button.setEnabled(False)
+        elif "password" in definition.parameters:
+            control = QLineEdit()
+            control.setEchoMode(QLineEdit.EchoMode.Password)
+            control.textChanged.connect(lambda text: self.run_button.setEnabled(bool(text)))
+            self.controls["password"] = control
+            self.form_layout.addRow("Contraseña:", control)
             self.run_button.setEnabled(False)
         elif definition.operation_id == "resize_image":
             width = self._spin(10, 10000, 800)
@@ -228,7 +236,7 @@ class OperationConfigWidget(QWidget):
                 else:
                     params[name] = data if data is not None else control.currentText()
             elif isinstance(control, QLineEdit):
-                params[name] = control.text().strip()
+                params[name] = control.text() if name == "password" else control.text().strip()
             elif isinstance(control, QPlainTextEdit):
                 params[name] = control.toPlainText().strip()
             else:

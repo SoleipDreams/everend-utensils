@@ -1,39 +1,51 @@
-import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowLeft, ArrowUp, BoxSelect, CheckCircle2, Copy, Crop,
-  FileImage, FileOutput, FilePlus2, FileSignature, FolderOpen, FormInput, Highlighter, Image, Link, ListPlus,
-  Lock, Maximize, MessageSquare, MousePointer2, Move, MoveHorizontal, Pencil, Redo2, RotateCw, Save, Search, Square, Stamp,
-  Strikethrough, TextCursorInput, Trash2, Type, Underline, Undo2, Unlock, X, ZoomIn, ZoomOut,
+  File, FileImage, FileOutput, FilePlus2, FileSignature, FolderOpen, FormInput, Highlighter, Image, Link, ListPlus,
+  Lock, Maximize, MessageSquare, MousePointer2, MoveHorizontal, Pencil, Redo2, RotateCw, Rows2, Save, Search, Square, Stamp,
+  ScanText, Strikethrough, TextCursorInput, Trash2, Type, Underline, Undo2, Unlock, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { authorizePdfPath, cancelOperation, createRequestId, openFile, openPath, readPdfBytes, requestBridge, startEditorExport } from "../bridge";
 import type { BridgeEvent } from "../types";
 import type { Language } from "../i18n";
-import { RichTextEditor } from "./RichTextEditor";
 import { FindBar } from "./FindBar";
 import { DocumentPanel, ObjectProperties } from "./Panels";
-import { isImageEdited, ObjectView } from "./ObjectView";
-import { imageSize, PageView, releaseSources, usePageDocument } from "./sources";
+import { MARK_TOOLS, isMovable, PageSurface, paragraphRegions, type Corner, type SurfaceActions, type ToolId } from "./PageSurface";
+import { AnnotationPanel, BookmarkPanel, SidebarTabs, ThumbnailList, type SidebarTab } from "./Sidebar";
+import { NO_PROTECTION, protectionError, ProtectionSettings, toEncryption } from "./ProtectionSettings";
+import { currentBookmarks } from "./bookmarks";
+import { layoutPages, pageAt, type PageLayout } from "./pageLayout";
+import { imageSize, releaseSources } from "./sources";
 import { copyFor } from "./labels";
 import { localDraftKey, refreshDraftInspection, saveLocalPdfDraft } from "./drafts";
-import { boundsFromPoints, displaySize, growBounds, intersects, screenToPageDelta, screenToPagePoint, unionBounds, type Point } from "./geometry";
+import { boundsFromPoints, displaySize, intersects, screenToPageDelta, screenToPagePoint, unionBounds, type Point } from "./geometry";
 import { createObject, historyReducer, type EditorMutation } from "./store";
-import { findInDocument, isTextEdited, linePlacement, markedLines, paragraphIdOf, paragraphObject, replaceMatches, type TextRun } from "./textEdits";
-import type { DocumentEditManifestV1, PdfBounds, PdfDocumentOperations, PdfEditorDocument, PdfEditorObject, PdfInspection, PdfObjectType, PdfPageDescriptor } from "./types";
+import { findInDocument, markedLines, paragraphEdits, replaceMatches, wholeParagraphEdit, type TextMatch, type TextRun } from "./textEdits";
+import type { DocumentEditManifestV1, PdfAnnotation, PdfBounds, PdfDocumentOperations, PdfEditorDocument, PdfEditorObject, PdfEncryption, PdfInspection, PdfObjectType, PdfPageDescriptor } from "./types";
 import "./editor.css";
 
-type Props = { path: string; language: Language; onClose: () => void };
-type ToolId = "select" | "crop" | PdfObjectType;
-type Corner = "nw" | "ne" | "sw" | "se";
+type Props = { path: string; language: Language; onClose: () => void; onRecognizeText?: () => void };
+
+/** Without text, and with an image that covers most of the page. */
+function isScanned(page: PdfPageDescriptor, mainPath: string): boolean {
+  return page.kind === "source" && page.source_path === mainPath && !page.text_blocks?.length
+    && Boolean(page.image_blocks?.some(({ bounds }) => bounds.width * bounds.height > page.width * page.height * 0.6));
+}
 type Drag = { startX: number; startY: number; bounds: Record<string, PdfBounds>; corner?: Corner };
 
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 4;
-const CORNERS: Corner[] = ["nw", "ne", "sw", "se"];
-const MARK_TOOLS = new Set<ToolId>(["highlight", "underline", "strikeout", "redaction"]);
+const VIEW_KEY = "everend-pdf-editor-view";
+/** Space around the pages, which is also the padding of the workspace. */
+const PAGE_MARGIN = 34;
+/** Pages closer than this to the visible area are drawn in advance. */
+const OVERSCAN = 500;
+const NO_MATCHES: TextMatch[] = [];
+const NO_OBJECTS: PdfEditorObject[] = [];
 /** These tools stay active, because they are normally used several times in a row. */
 const STICKY_TOOLS = new Set<ToolId>(["ink", ...MARK_TOOLS]);
 const IMAGE_FILTERS = [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"] }];
@@ -77,7 +89,7 @@ function initialDocument(inspection: PdfInspection): PdfEditorDocument {
   };
 }
 
-function toManifest(inspection: PdfInspection, document: PdfEditorDocument, options: { optimize: boolean; flattenForms: boolean; flattenAnnotations: boolean; postActions: DocumentEditManifestV1["export_options"]["post_actions"]; allowFontFallback?: boolean }): DocumentEditManifestV1 {
+function toManifest(inspection: PdfInspection, document: PdfEditorDocument, options: { optimize: boolean; flattenForms: boolean; flattenAnnotations: boolean; postActions: DocumentEditManifestV1["export_options"]["post_actions"]; allowFontFallback?: boolean; encryption?: PdfEncryption }): DocumentEditManifestV1 {
   return {
     schema_version: 1,
     source: { path: inspection.path, fingerprint: inspection.fingerprint },
@@ -90,6 +102,7 @@ function toManifest(inspection: PdfInspection, document: PdfEditorDocument, opti
       flatten_annotations: options.flattenAnnotations,
       post_actions: options.postActions,
       allow_font_fallback: Boolean(options.allowFontFallback),
+      ...(options.encryption ? { encryption: options.encryption } : {}),
     },
   };
 }
@@ -97,7 +110,8 @@ function toManifest(inspection: PdfInspection, document: PdfEditorDocument, opti
 /** The export dialog scrolls, so its errors would otherwise appear out of sight. */
 function revealError(element: HTMLElement | null) { element?.scrollIntoView?.({ block: "nearest" }); }
 
-export default function PDFEditor({ path, language, onClose }: Props) {
+export default function PDFEditor({ path, language, onClose, onRecognizeText }: Props) {
+  const [scanNoticeClosed, setScanNoticeClosed] = useState(false);
   const c = copyFor(language);
   const [pdfDocument, setPdfDocument] = useState<PDFDocumentProxy | null>(null);
   const [inspection, setInspection] = useState<PdfInspection | null>(null);
@@ -121,6 +135,8 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   const [flattenForms, setFlattenForms] = useState(false);
   const [flattenAnnotations, setFlattenAnnotations] = useState(false);
   const [signEnabled, setSignEnabled] = useState(false);
+  const [protection, setProtection] = useState(NO_PROTECTION);
+  const [exportedUnprotected, setExportedUnprotected] = useState(false);
   const [certificatePath, setCertificatePath] = useState("");
   const [certificatePassword, setCertificatePassword] = useState("");
   const [tsaUrl, setTsaUrl] = useState("");
@@ -129,9 +145,11 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   const [savedSnapshot, setSavedSnapshot] = useState("");
   const [draftBounds, setDraftBounds] = useState<Record<string, PdfBounds>>({});
   const [draftPoints, setDraftPoints] = useState<Point[]>([]);
+  const [drawPageId, setDrawPageId] = useState("");
+  const [continuous, setContinuous] = useState(() => { try { return window.localStorage.getItem(VIEW_KEY) !== "single"; } catch { return true; } });
+  const [viewport, setViewport] = useState({ top: 0, height: 0 });
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("pages");
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
-  const [hoveredParagraphId, setHoveredParagraphId] = useState<number | null>(null);
-  const [hoveredImageId, setHoveredImageId] = useState<string | null>(null);
   const [pageInput, setPageInput] = useState<string | null>(null);
   const [findKey, setFindKey] = useState(0);
   const [findQuery, setFindQuery] = useState("");
@@ -141,7 +159,16 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   const propertiesRef = useRef<HTMLElement>(null);
   const passwordCallback = useRef<((password: string) => void) | null>(null);
   const passwordRef = useRef("");
-  const activeExport = useRef<{ id: string; inspection: PdfInspection; document?: PdfEditorDocument } | null>(null);
+  const activeExport = useRef<{ id: string; inspection: PdfInspection; document?: PdfEditorDocument; unprotected: boolean } | null>(null);
+  /** Page to bring into view once it is laid out. */
+  const pendingPage = useRef<string | null>(null);
+  const pendingMatch = useRef(false);
+  /** Where the last jump ended, so that a short page at the end stays the current one. */
+  const jump = useRef<{ id: string; top: number } | null>(null);
+  /** Page point in the middle of the view, kept in place when the zoom changes. */
+  const anchor = useRef({ index: 0, fraction: 0 });
+  const trackScrollRef = useRef(() => {});
+  const appliedLayout = useRef<PageLayout | null>(null);
   const dragState = useRef<Drag | null>(null);
   const drawPoints = useRef<Point[]>([]);
   const copiedObject = useRef<PdfEditorObject | null>(null);
@@ -152,19 +179,27 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   const activePage = document.pages.find((page) => page.id === activePageId) || document.pages[0];
   const activeIndex = document.pages.indexOf(activePage);
   const selectedObject = document.objects.find((item) => item.id === selectedIds[0]);
-  const pageObjects = useMemo(() => document.objects.filter((item) => item.page_id === activePage?.id).sort((left, right) => left.z_index - right.z_index), [activePage?.id, document.objects]);
-  const activePageDocument = usePageDocument(activePage, inspection?.path || path, pdfDocument);
-  const paragraphRegions = useMemo(() => {
-    const groups = new Map<number, NonNullable<PdfPageDescriptor["text_blocks"]>>();
-    (activePage?.text_blocks || []).forEach((block, index) => {
-      const id = paragraphIdOf(block, index);
-      groups.set(id, [...(groups.get(id) || []), block]);
-    });
-    return [...groups].map(([id, parts]) => ({ id, parts, bounds: unionBounds(parts.map((part) => part.bounds)) }));
-  }, [activePage]);
+  const objectsByPage = useMemo(() => {
+    const groups = new Map<string, PdfEditorObject[]>();
+    for (const item of [...document.objects].sort((left, right) => left.z_index - right.z_index)) {
+      const group = groups.get(item.page_id);
+      if (group) group.push(item); else groups.set(item.page_id, [item]);
+    }
+    return groups;
+  }, [document.objects]);
+  const pageObjects = objectsByPage.get(activePage?.id) || NO_OBJECTS;
+  const layout = useMemo(() => layoutPages(document.pages, zoom), [document.pages, zoom]);
   const findOpen = findKey > 0;
   const matches = useMemo(() => findOpen ? findInDocument(document, findQuery) : [], [document, findOpen, findQuery]);
   const currentMatch = Math.min(findIndex, Math.max(0, matches.length - 1));
+  const matchesByPage = useMemo(() => {
+    const groups = new Map<string, TextMatch[]>();
+    for (const match of matches) {
+      const group = groups.get(match.pageId);
+      if (group) group.push(match); else groups.set(match.pageId, [match]);
+    }
+    return groups;
+  }, [matches]);
   const hasExistingSignatures = inspection?.signatures.some((signature) => signature.signed) ?? false;
   const isDirty = useMemo(() => Boolean(inspection) && JSON.stringify(document) !== savedSnapshot, [document, inspection, savedSnapshot]);
   const drawing = activeTool !== "select" && activeTool !== "edit_text";
@@ -223,6 +258,38 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
 
+  // Bring the requested page into view, or keep the same point of the page after a zoom.
+  useLayoutEffect(() => {
+    const workspace = workspaceRef.current;
+    if (!continuous) appliedLayout.current = null;
+    if (!workspace || !continuous || !document.pages.length) return;
+    const requested = pendingPage.current ? document.pages.findIndex((page) => page.id === pendingPage.current) : -1;
+    if (requested >= 0) {
+      pendingPage.current = null;
+      scrollToPage(requested);
+    } else if (appliedLayout.current !== layout) {
+      const index = Math.min(anchor.current.index, document.pages.length - 1);
+      if (jump.current?.id === document.pages[index].id) scrollToPage(index);
+      else workspace.scrollTop = PAGE_MARGIN + layout.tops[index] + anchor.current.fraction * layout.heights[index] - workspace.clientHeight / 2;
+    }
+    appliedLayout.current = layout;
+    trackScroll();
+  // Only a new layout or a requested page moves the view.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout, continuous, activePageId, pdfDocument, loading]);
+
+  useEffect(() => {
+    const workspace = workspaceRef.current;
+    if (!workspace || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => trackScrollRef.current());
+    observer.observe(workspace);
+    return () => observer.disconnect();
+  }, [pdfDocument, inspection, loading]);
+
+  useEffect(() => {
+    if (sidebarTab === "pages") window.document.getElementById(`thumbnail-${activePageId}`)?.scrollIntoView?.({ block: "nearest" });
+  }, [activePageId, sidebarTab]);
+
   useEffect(() => {
     const workspace = workspaceRef.current;
     if (!workspace) return;
@@ -246,10 +313,10 @@ export default function PDFEditor({ path, language, onClose }: Props) {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     getCurrentWindow().onCloseRequested((event) => {
-      if (isDirty && !window.confirm(language === "es" ? "Hay cambios sin guardar. ¿Cerrar?" : "There are unsaved changes. Close?")) event.preventDefault();
+      if (isDirty && !window.confirm(c.closeUnsaved)) event.preventDefault();
     }).then((cleanup) => { if (disposed) cleanup(); else unlisten = cleanup; });
     return () => { disposed = true; window.removeEventListener("beforeunload", closeHandler); unlisten?.(); };
-  }, [isDirty, language]);
+  }, [c, isDirty]);
 
   useEffect(() => {
     let disposed = false;
@@ -258,10 +325,12 @@ export default function PDFEditor({ path, language, onClose }: Props) {
       const running = activeExport.current;
       if (!running || payload.id !== running.id) return;
       if (payload.type === "progress") setExportProgress(Number(payload.value || 0));
-      if (payload.type === "error") { setExporting(false); setError(payload.reason || "Export failed"); }
+      if (payload.type === "error") { setExporting(false); setError(payload.reason || c.exportFailed); }
       if (payload.type === "result" && payload.ok) {
         setExporting(false);
         setExportOpen(false);
+        setProtection(NO_PROTECTION);
+        setExportedUnprotected(running.unprotected);
         setOutputPath(payload.output_files?.[0] || null);
         // Only what was exported counts as saved; the user may have kept editing meanwhile.
         if (running.document) {
@@ -272,7 +341,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
       }
     }).then((cleanup) => { if (disposed) cleanup(); else unlisten = cleanup; });
     return () => { disposed = true; unlisten?.(); };
-  }, []);
+  }, [c]);
 
   // Search starts at the page being read, not at the beginning of the document.
   useEffect(() => {
@@ -282,10 +351,14 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [findQuery]);
 
+  // The page of the match may still have to be created, so this waits until the mark exists.
   useEffect(() => {
-    if (matches.length) workspaceRef.current?.querySelector(".find-match.current")?.scrollIntoView?.({ block: "center", inline: "nearest" });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentMatch, findQuery, activePageId]);
+    const mark = pendingMatch.current ? workspaceRef.current?.querySelector(".find-match.current") : null;
+    if (!mark) return;
+    pendingMatch.current = false;
+    jump.current = null;
+    mark.scrollIntoView?.({ block: "center", inline: "nearest" });
+  });
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -329,13 +402,13 @@ export default function PDFEditor({ path, language, onClose }: Props) {
       setSavedSnapshot(JSON.stringify(document));
       setError(null);
     } catch {
-      setError(language === "es" ? "No se pudo guardar el progreso local. Puede faltar espacio de almacenamiento." : "Could not save local progress. Storage may be full.");
+      setError(c.storageFull);
     }
   }
 
   const closeEditor = useCallback(() => {
-    if (!isDirty || window.confirm(language === "es" ? "Hay cambios sin guardar localmente. ¿Salir del editor?" : "There are changes not saved locally. Leave the editor?")) onClose();
-  }, [isDirty, language, onClose]);
+    if (!isDirty || window.confirm(c.leaveUnsaved)) onClose();
+  }, [c, isDirty, onClose]);
 
   function submitPassword() {
     if (!passwordCallback.current) return;
@@ -384,7 +457,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
 
   function pasteObject() {
     const source = copiedObject.current;
-    if (!source) return;
+    if (!source || source.type === "edit_annotation") return;
     const base = { ...source, id: crypto.randomUUID(), page_id: activePage.id, bounds: { ...source.bounds, x: source.bounds.x + 12, y: source.bounds.y + 12 }, z_index: nextLayer(), locked: false };
     // Edits of original content refer to one place in one page, so a copy becomes a new object.
     if (source.type === "edit_text") insertObject({ ...base, type: "text", payload: { text: source.payload.text } });
@@ -401,6 +474,8 @@ export default function PDFEditor({ path, language, onClose }: Props) {
         mutations.push({ type: "update-object", id: item.id, changes: { payload: { ...item.payload, text: "", runs: run ? [{ ...run, text: "" }] : [] } } });
       } else if (item.type === "edit_image") {
         mutations.push({ type: "update-object", id: item.id, changes: { bounds: item.payload.original_bounds as PdfBounds, payload: { ...item.payload, action: "delete" } } });
+      } else if (item.type === "edit_annotation") {
+        mutations.push({ type: "update-object", id: item.id, changes: { payload: { ...item.payload, action: "delete" } } });
       } else if (!(item.type === "form_field" && item.payload.existing)) {
         mutations.push({ type: "remove-objects", ids: [item.id] });
       }
@@ -410,26 +485,35 @@ export default function PDFEditor({ path, language, onClose }: Props) {
     setSelectedIds([]);
   }
 
-  function handlePagePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+  /** Working on a page makes it the current one without moving the view. */
+  function activatePage(id: string) {
+    if (id === activePage.id) return;
+    setActivePageId(id);
+    setSelectedPageIds([id]);
+  }
+
+  function handlePagePointerDown(event: ReactPointerEvent<HTMLDivElement>, page: PdfPageDescriptor) {
     if (event.button !== 0) return;
+    activatePage(page.id);
     if (!drawing) { if (event.target === event.currentTarget) setSelectedIds([]); return; }
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    drawPoints.current = [screenToPagePoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect(), activePage, zoom)];
+    setDrawPageId(page.id);
+    drawPoints.current = [screenToPagePoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect(), page, zoom)];
     setDraftPoints(drawPoints.current);
   }
 
-  function handlePagePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!drawPoints.current.length) return;
-    const point = screenToPagePoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect(), activePage, zoom);
+  function handlePagePointerMove(event: ReactPointerEvent<HTMLDivElement>, page: PdfPageDescriptor) {
+    if (!drawPoints.current.length || page.id !== drawPageId) return;
+    const point = screenToPagePoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect(), page, zoom);
     drawPoints.current = activeTool === "ink" ? [...drawPoints.current, point] : [drawPoints.current[0], point];
     setDraftPoints(drawPoints.current);
   }
 
   function cancelDrawing() { drawPoints.current = []; setDraftPoints([]); }
 
-  function handlePagePointerUp() {
+  function handlePagePointerUp(page: PdfPageDescriptor) {
     const points = drawPoints.current;
-    if (!points.length) return;
+    if (!points.length || page.id !== drawPageId) return;
     cancelDrawing();
     const start = points[0];
     const end = points[points.length - 1];
@@ -437,24 +521,24 @@ export default function PDFEditor({ path, language, onClose }: Props) {
     if (activeTool === "ink") {
       if (points.length < 2) return;
       const bounds = boundsFromPoints(points);
-      insertObject(createObject(activePage.id, "ink", layer, { bounds, payload: { points, original_bounds: bounds } }));
+      insertObject(createObject(page.id, "ink", layer, { bounds, payload: { points, original_bounds: bounds } }));
       return;
     }
     const dragged = Math.hypot(end[0] - start[0], end[1] - start[1]) >= 4;
     const area = boundsFromPoints([start, end]);
     if (activeTool === "crop") {
       if (area.width < 20 || area.height < 20) return;
-      mutate({ type: "update-page", id: activePage.id, changes: { crop: area } });
+      mutate({ type: "update-page", id: page.id, changes: { crop: area } });
       setActiveTool("select");
       return;
     }
-    if (MARK_TOOLS.has(activeTool)) { addMark(area, dragged); return; }
+    if (MARK_TOOLS.has(activeTool)) { addMark(page, area, dragged); return; }
     const [width, height] = DEFAULT_SIZES[activeTool] || [150, 90];
-    let bounds: PdfBounds = dragged ? area : { x: Math.min(start[0], Math.max(0, activePage.width - width)), y: Math.min(start[1], Math.max(0, activePage.height - height)), width, height };
+    let bounds: PdfBounds = dragged ? area : { x: Math.min(start[0], Math.max(0, page.width - width)), y: Math.min(start[1], Math.max(0, page.height - height)), width, height };
     if (activeTool === "note") bounds = { x: start[0], y: start[1], width: 20, height: 20 };
     if (activeTool === "text") bounds = { ...bounds, width: Math.max(30, bounds.width), height: Math.max(20, bounds.height) };
     if (activeTool === "form_field" || activeTool === "stamp") bounds = { ...bounds, width: Math.max(12, bounds.width), height: Math.max(12, bounds.height) };
-    const object = createObject(activePage.id, activeTool as PdfObjectType, layer, { bounds });
+    const object = createObject(page.id, activeTool as PdfObjectType, layer, { bounds });
     if (activeTool === "text") object.payload = { text: c.newText };
     if (activeTool === "note") object.payload = { text: c.noteText };
     if (activeTool === "link") object.payload = { url: "https://" };
@@ -465,14 +549,14 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   }
 
   /** A drag marks the lines it crosses and a click marks the whole paragraph. */
-  function addMark(area: PdfBounds, dragged: boolean) {
+  function addMark(page: PdfPageDescriptor, area: PdfBounds, dragged: boolean) {
     const type = activeTool as PdfObjectType;
-    const paragraph = dragged ? undefined : paragraphRegions.find((region) => intersects(region.bounds, area));
+    const paragraph = dragged ? undefined : paragraphRegions(page).find((region) => intersects(region.bounds, area));
     if (!dragged && !paragraph) return;
     let bounds = paragraph?.bounds || area;
     let payload: Record<string, unknown> = {};
     if (type !== "redaction") {
-      const rects = markedLines(activePage, bounds);
+      const rects = markedLines(page, bounds);
       // Scanned pages have no text, so the dragged box is marked as it is.
       if (rects.length) {
         bounds = unionBounds(rects);
@@ -480,7 +564,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
       }
     }
     const color = type === "redaction" ? "#000000" : type === "highlight" ? "#ffd400" : "#d32f2f";
-    insertObject(createObject(activePage.id, type, nextLayer(), { bounds, payload, style: { color, fill: color, opacity: type === "highlight" ? 0.45 : 1 } }));
+    insertObject(createObject(page.id, type, nextLayer(), { bounds, payload, style: { color, fill: color, opacity: type === "highlight" ? 0.45 : 1 } }));
   }
 
   function startEditing(id: string, point: { x: number; y: number }) {
@@ -490,25 +574,34 @@ export default function PDFEditor({ path, language, onClose }: Props) {
     setEditingTextId(id);
   }
 
-  function chooseParagraph(id: number, parts: NonNullable<PdfPageDescriptor["text_blocks"]>, point: { x: number; y: number }) {
-    const existing = pageObjects.find((item) => item.type === "edit_text" && item.payload.paragraph_id === id);
+  function chooseParagraph(page: PdfPageDescriptor, id: number, point: { x: number; y: number }) {
+    activatePage(page.id);
+    const existing = paragraphEdits(document.objects, page.id, id).whole;
     if (existing) { startEditing(existing.id, point); return; }
-    const object = paragraphObject(activePage, parts, id, nextLayer());
-    mutate({ type: "add-object", object });
+    const { object, mutation } = wholeParagraphEdit(document, page, id, nextLayer());
+    mutate(mutation);
     startEditing(object.id, point);
   }
 
-  function chooseImage(imageId: string, bounds: PdfBounds) {
-    const existing = pageObjects.find((item) => item.type === "edit_image" && item.payload.image_id === imageId);
+  function chooseImage(page: PdfPageDescriptor, imageId: string, bounds: PdfBounds) {
+    activatePage(page.id);
+    const existing = objectsByPage.get(page.id)?.find((item) => item.type === "edit_image" && item.payload.image_id === imageId);
     if (existing) { setSelectedIds([existing.id]); return; }
-    insertObject(createObject(activePage.id, "edit_image", nextLayer(), { bounds, payload: { image_id: imageId, original_bounds: bounds, action: "move" } }));
+    insertObject(createObject(page.id, "edit_image", nextLayer(), { bounds, payload: { image_id: imageId, original_bounds: bounds, action: "move" } }));
   }
 
-  function isMovable(item: PdfEditorObject) { return !item.locked && !(item.type === "edit_image" && item.payload.action === "delete"); }
+  function chooseAnnotation(page: PdfPageDescriptor, annotation: PdfAnnotation) {
+    activatePage(page.id);
+    setEditingTextId(null);
+    const existing = objectsByPage.get(page.id)?.find((item) => item.type === "edit_annotation" && item.payload.xref === annotation.xref);
+    if (existing) { setSelectedIds([existing.id]); return; }
+    insertObject(createObject(page.id, "edit_annotation", nextLayer(), { bounds: annotation.bounds, style: {}, payload: { xref: annotation.xref, annotation_type: annotation.type, action: "update", original: annotation } }));
+  }
 
   function startDrag(event: ReactPointerEvent<HTMLElement>, object: PdfEditorObject) {
     if (event.button !== 0 || drawing) return;
     event.stopPropagation();
+    activatePage(object.page_id);
     const additive = event.shiftKey || event.ctrlKey;
     const selection = additive
       ? (selectedIds.includes(object.id) ? selectedIds.filter((id) => id !== object.id) : [...selectedIds, object.id])
@@ -520,7 +613,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
     dragState.current = { startX: event.clientX, startY: event.clientY, bounds: Object.fromEntries(movable.map((item) => [item.id, item.bounds])) };
   }
 
-  function startResize(event: ReactPointerEvent<HTMLSpanElement>, object: PdfEditorObject, corner: Corner) {
+  function startResize(event: ReactPointerEvent<HTMLElement>, object: PdfEditorObject, corner: Corner) {
     if (event.button !== 0 || object.locked) return;
     event.stopPropagation();
     event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -528,10 +621,10 @@ export default function PDFEditor({ path, language, onClose }: Props) {
     dragState.current = { startX: event.clientX, startY: event.clientY, bounds: { [object.id]: object.bounds }, corner };
   }
 
-  function dragObject(event: ReactPointerEvent<HTMLDivElement>) {
+  function dragObject(event: ReactPointerEvent<HTMLElement>, page: PdfPageDescriptor) {
     const drag = dragState.current;
     if (!drag) return;
-    const [dx, dy] = screenToPageDelta(event.clientX - drag.startX, event.clientY - drag.startY, activePage.rotation, zoom);
+    const [dx, dy] = screenToPageDelta(event.clientX - drag.startX, event.clientY - drag.startY, page.rotation, zoom);
     setDraftBounds(Object.fromEntries(Object.entries(drag.bounds).map(([id, bounds]) => {
       if (!drag.corner) return [id, { ...bounds, x: bounds.x + dx, y: bounds.y + dy }];
       const west = drag.corner.includes("w");
@@ -579,7 +672,45 @@ export default function PDFEditor({ path, language, onClose }: Props) {
     if (Object.keys(changes).length) mutate({ type: "update-objects", changes });
   }
 
+  function scrollToPage(index: number) {
+    const workspace = workspaceRef.current;
+    if (!workspace) return;
+    workspace.scrollTop = PAGE_MARGIN + layout.tops[index] - 12;
+    jump.current = { id: document.pages[index].id, top: workspace.scrollTop };
+  }
+
+  /** Update the visible pages and the current page after a scroll. */
+  function trackScroll() {
+    const workspace = workspaceRef.current;
+    if (!workspace || !continuous || !document.pages.length) return;
+    const { scrollTop, clientHeight } = workspace;
+    // Rounded, so that small movements do not draw the whole editor again.
+    const top = Math.floor(scrollTop / 100) * 100;
+    setViewport((current) => current.top === top && current.height === clientHeight ? current : { top, height: clientHeight });
+    const middle = scrollTop + clientHeight / 2 - PAGE_MARGIN;
+    const index = pageAt(layout, middle);
+    anchor.current = { index, fraction: Math.max(0, Math.min(1, (middle - layout.tops[index]) / layout.heights[index])) };
+    if (jump.current && Math.abs(jump.current.top - scrollTop) < 2) return;
+    jump.current = null;
+    const page = document.pages[pageAt(layout, scrollTop + clientHeight * 0.4 - PAGE_MARGIN)];
+    if (page.id === activePage.id) return;
+    setActivePageId(page.id);
+    // Several selected pages are a choice of the user, so reading on does not undo it.
+    setSelectedPageIds((current) => current.length > 1 ? current : [page.id]);
+  }
+  trackScrollRef.current = trackScroll;
+
+  function changeView(next: boolean) {
+    pendingPage.current = next ? activePage.id : null;
+    setContinuous(next);
+    try { window.localStorage.setItem(VIEW_KEY, next ? "continuous" : "single"); } catch { /* The view is only a preference. */ }
+  }
+
   function showPage(id: string) {
+    if (id !== activePage.id) {
+      pendingPage.current = continuous ? id : null;
+      if (!continuous) workspaceRef.current?.scrollTo?.({ top: 0 });
+    } else if (continuous) scrollToPage(activeIndex);
     setActivePageId(id);
     setSelectedPageIds([id]);
     setSelectedIds([]);
@@ -588,10 +719,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
 
   function goToPage(index: number) {
     const page = document.pages[Math.max(0, Math.min(document.pages.length - 1, index))];
-    if (!page || page === activePage) return;
-    showPage(page.id);
-    workspaceRef.current?.scrollTo?.({ top: 0 });
-    window.document.getElementById(`thumbnail-${page.id}`)?.scrollIntoView?.({ block: "nearest" });
+    if (page) showPage(page.id);
   }
 
   function fitZoom(mode: "width" | "page") {
@@ -606,6 +734,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
     if (!matches.length) return;
     const next = (index + matches.length) % matches.length;
     setFindIndex(next);
+    pendingMatch.current = true;
     if (matches[next].pageId !== activePage.id) showPage(matches[next].pageId);
   }
 
@@ -692,7 +821,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   async function runExport(command: string, target: string, manifest: DocumentEditManifestV1, exported?: PdfEditorDocument, signature?: Record<string, unknown>) {
     if (!inspection) return;
     const id = createRequestId(command);
-    activeExport.current = { id, inspection, document: exported };
+    activeExport.current = { id, inspection, document: exported, unprotected: inspection.encrypted && !manifest.export_options.encryption };
     setExporting(true);
     setExportProgress(0);
     setOutputPath(null);
@@ -719,7 +848,9 @@ export default function PDFEditor({ path, language, onClose }: Props) {
 
   async function exportPdf() {
     if (!inspection || exporting) return;
-    if (signEnabled && !certificatePath) { setError(language === "es" ? "Selecciona un certificado P12/PFX." : "Select a P12/PFX certificate."); return; }
+    if (signEnabled && !certificatePath) { setError(c.certificateMissing); return; }
+    const invalidProtection = protectionError(protection, c);
+    if (invalidProtection) { setError(invalidProtection); return; }
     const selected = await save({ defaultPath: `${inspection.name.replace(/\.pdf$/i, "")}-editado.pdf`, filters: [{ name: "PDF", extensions: ["pdf"] }] });
     if (!selected) return;
     const signature = signEnabled ? {
@@ -732,9 +863,9 @@ export default function PDFEditor({ path, language, onClose }: Props) {
       box: pageObjects.find((item) => item.type === "signature_visual")?.bounds
         ?? { x: 36, y: Math.max(36, activePage.height - 90), width: 180, height: 54 },
       page_index: Math.max(0, activeIndex),
-      reason: "Firmado con Everend Utensils",
+      reason: c.signatureReason,
     } : undefined;
-    await runExport("export_pdf_session", selected, toManifest(inspection, document, { optimize, flattenForms, flattenAnnotations, postActions, allowFontFallback }), document, signature);
+    await runExport("export_pdf_session", selected, toManifest(inspection, document, { optimize, flattenForms, flattenAnnotations, postActions: protection.enabled ? [] : postActions, allowFontFallback, encryption: toEncryption(protection) }), document, signature);
   }
 
   const shapeNames: Record<string, string> = { rectangle: c.rectangle, ellipse: c.ellipse, line: c.line, arrow: c.arrow };
@@ -749,19 +880,25 @@ export default function PDFEditor({ path, language, onClose }: Props) {
   if (passwordNeeded) return <section className="pdf-editor-shell pdf-editor-gate"><FileSignature size={38} /><h2>{c.password}</h2><p>{c.passwordHint}</p><input type="password" aria-label={c.certificatePassword} value={password} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") submitPassword(); }} autoFocus /><button className="primary-button" onClick={submitPassword}>{c.open}</button>{error && <p className="pdf-editor-error">{error}</p>}</section>;
   if (loading || !inspection || !pdfDocument || !activePage) return <section className="pdf-editor-shell pdf-editor-gate"><div className="editor-spinner" /><h2>{c.loading}</h2>{error && <p className="pdf-editor-error">{error}</p>}<button className="secondary-button" onClick={closeEditor}>{c.back}</button></section>;
 
-  const fontSource = activePage.kind === "source" && activePage.source_index !== undefined
-    ? { path: activePage.source_path || inspection.path, pageIndex: activePage.source_index, password: activePage.source_path === inspection.path ? passwordRef.current : "", cacheKey: `${activePage.source_path || inspection.path}|${inspection.fingerprint}` }
+  const fontSourceOf = (page: PdfPageDescriptor) => page.kind === "source" && page.source_index !== undefined
+    ? { path: page.source_path || inspection.path, pageIndex: page.source_index, password: page.source_path === inspection.path ? passwordRef.current : "", cacheKey: `${page.source_path || inspection.path}|${inspection.fingerprint}` }
     : undefined;
-  const place = (bounds: PdfBounds) => ({ left: bounds.x * zoom, top: bounds.y * zoom, width: bounds.width * zoom, height: bounds.height * zoom });
   const pageSize = displaySize(activePage);
-  const visibleArea = activePage.crop || { x: 0, y: 0, width: activePage.width, height: activePage.height };
-  const furniture = displaySize({ ...activePage, width: visibleArea.width, height: visibleArea.height });
   const operations = document.document_operations;
-  const footerText = [operations.footer?.trim(), operations.page_numbers ? `${activeIndex + 1} / ${document.pages.length}` : ""].filter(Boolean).join("  ");
-  const draftArea = draftPoints.length > 1 && activeTool !== "ink" ? boundsFromPoints([draftPoints[0], draftPoints[draftPoints.length - 1]]) : null;
-  const draftMarks = draftArea && MARK_TOOLS.has(activeTool) && activeTool !== "redaction" ? markedLines(activePage, draftArea) : [];
-  const masks = pageObjects.flatMap((item) => item.type === "edit_text" && (editingTextId === item.id || isTextEdited(item)) ? (item.payload.original_bounds as PdfBounds[] | undefined) || []
-    : item.type === "edit_image" && isImageEdited({ ...item, bounds: draftBounds[item.id] || item.bounds }) ? [growBounds(item.payload.original_bounds as PdfBounds, 1)] : []);
+  const surfaceActions: SurfaceActions = {
+    pointerDown: handlePagePointerDown, pointerMove: handlePagePointerMove, pointerUp: handlePagePointerUp, cancelDrawing, chooseParagraph, chooseImage, chooseAnnotation,
+    startEditing: (object, point) => { activatePage(object.page_id); startEditing(object.id, point); },
+    startDrag, startResize, drag: dragObject, finishDrag,
+    changeText: (item, text, runs) => mutate({ type: "update-object", id: item.id, changes: { payload: { ...item.payload, text, runs } } }, `typing:${editSession.current}`),
+    endEditing: (id) => setEditingTextId((current) => current === id ? null : current),
+  };
+  const renderPage = (page: PdfPageDescriptor, index: number) => <PageSurface key={page.id} page={page} index={index} pageCount={document.pages.length} objects={objectsByPage.get(page.id) || NO_OBJECTS} matches={matchesByPage.get(page.id) || NO_MATCHES} currentMatch={matches[currentMatch]}
+    operations={operations} mainPath={inspection.path} mainDocument={pdfDocument} fontSource={fontSourceOf(page)} zoom={zoom} tool={activeTool} selectedIds={selectedIds} editingTextId={editingTextId} editPoint={editClickPoint}
+    draftBounds={draftBounds} draftPoints={page.id === drawPageId ? draftPoints : []} actions={surfaceActions} labels={c} />;
+  const firstVisible = pageAt(layout, viewport.top - PAGE_MARGIN - OVERSCAN);
+  const lastVisible = pageAt(layout, viewport.top + (viewport.height || 800) + OVERSCAN);
+  // The page being edited stays alive out of view, or its text field would lose the focus.
+  const editingPageId = document.objects.find((item) => item.id === editingTextId)?.page_id;
   const hint = !drawing ? c.editHint : MARK_TOOLS.has(activeTool) ? c.markHint : activeTool === "crop" ? c.cropHint : c.drawHint;
 
   return <section className="pdf-editor-shell">
@@ -774,8 +911,8 @@ export default function PDFEditor({ path, language, onClose }: Props) {
     </header>
     {(hasExistingSignatures || inspection.has_xfa) && <div className="editor-warning">{hasExistingSignatures ? c.signedWarning : c.xfaWarning}</div>}
     {error && !exportOpen && <div className="editor-error-banner" role="alert"><span>{error}</span><button aria-label={c.close} onClick={() => setError(null)}>×</button></div>}
-    {outputPath && <div className="editor-result-bar" role="status"><CheckCircle2 size={17} /><span title={outputPath}><strong>{c.exported}:</strong> {fileName(outputPath)}</span><button className="secondary-button compact" onClick={() => void openFile(outputPath).catch((reason) => setError(String(reason)))}><FileOutput size={15} />{c.openFile}</button><button className="secondary-button compact" onClick={() => void openPath(outputPath).catch((reason) => setError(String(reason)))}><FolderOpen size={15} />{c.openFolder}</button><button className="icon-button" aria-label={c.close} title={c.close} onClick={() => setOutputPath(null)}><X size={16} /></button></div>}
-    <nav className="pdf-editor-toolbar" aria-label="PDF tools">
+    {outputPath && <div className="editor-result-bar" role="status"><CheckCircle2 size={17} /><span title={outputPath}><strong>{c.exported}:</strong> {fileName(outputPath)}{exportedUnprotected && ` · ${c.exportedUnprotected}`}</span><button className="secondary-button compact" onClick={() => void openFile(outputPath).catch((reason) => setError(String(reason)))}><FileOutput size={15} />{c.openFile}</button><button className="secondary-button compact" onClick={() => void openPath(outputPath).catch((reason) => setError(String(reason)))}><FolderOpen size={15} />{c.openFolder}</button><button className="icon-button" aria-label={c.close} title={c.close} onClick={() => setOutputPath(null)}><X size={16} /></button></div>}
+    <nav className="pdf-editor-toolbar" aria-label={c.tools}>
       {toolGroups.map((group) => <div className="tool-group" role="group" aria-label={group.label} key={group.label}>
         <div className="tool-group-buttons">{group.tools.map(({ id, Icon, title, shortcut }) => <Fragment key={id}>
           <button className={activeTool === id ? "active" : ""} aria-pressed={activeTool === id} onClick={() => chooseTool(id)} title={shortcut ? `${title} (${shortcut})` : title} aria-label={title}><Icon size={18} /><span>{title}</span></button>
@@ -788,59 +925,31 @@ export default function PDFEditor({ path, language, onClose }: Props) {
     {findOpen && <FindBar query={findQuery} replacement={replacement} count={matches.length} current={currentMatch} focusKey={findKey} labels={c}
       onQuery={setFindQuery} onReplacement={setReplacement} onStep={(direction) => showMatch(currentMatch + direction)} onReplace={replaceCurrent}
       onReplaceAll={() => { setEditingTextId(null); mutate(replaceMatches(document, matches, replacement)); }} onClose={() => setFindKey(0)} />}
+    {onRecognizeText && !scanNoticeClosed && isScanned(activePage, inspection.path) && <div className="editor-result-bar" role="status"><ScanText size={17} aria-hidden="true" /><span title={c.scannedPage}>{c.scannedPage}</span>
+      <button className="secondary-button compact" onClick={() => { if (!isDirty || window.confirm(c.leaveUnsaved)) onRecognizeText(); }}>{c.recognizeText}</button>
+      <button className="icon-button" aria-label={c.close} title={c.close} onClick={() => setScanNoticeClosed(true)}><X size={16} /></button></div>}
     <div className="pdf-editor-grid">
       <aside className="page-sidebar">
-        <div className="panel-heading"><strong>{c.pages}</strong><span>{selectedPageIds.length > 1 ? `${selectedPageIds.length}/${document.pages.length}` : document.pages.length}</span></div>
-        <div className="page-actions">{([[c.blank, FilePlus2, () => addPages([{ id: uniqueId("blank"), kind: "blank", width: activePage.width, height: activePage.height, rotation: 0 }])], [c.importPdf, ListPlus, () => void importPdfPages()], [c.imagePage, FileImage, () => void addImagePages()], [c.extractPages, FileOutput, () => void extractSelectedPages()]] as const).map(([title, Icon, action]) => <button key={title} onClick={action} title={title} aria-label={title}><Icon size={16} /></button>)}</div>
-        <div className="thumbnail-list">{document.pages.map((page, index) => {
-          const size = displaySize(page);
-          return <button key={page.id} id={`thumbnail-${page.id}`} aria-label={`${c.goToPage} ${index + 1}`} draggable onDragStart={(event) => event.dataTransfer.setData("text/page-id", page.id)} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); mutate({ type: "reorder-page", id: event.dataTransfer.getData("text/page-id"), targetIndex: index }); }} className={`page-thumbnail ${activePage.id === page.id ? "active" : ""} ${selectedPageIds.includes(page.id) ? "selected" : ""}`} onClick={(event) => selectPage(event, page.id)}><PageView page={page} mainPath={inspection.path} mainDocument={pdfDocument} scale={Math.min(130 / size.width, 170 / size.height)} rotation={page.rotation} /><span>{index + 1}</span></button>;
-        })}</div>
-        <div className="page-manage"><button title={c.rotate} aria-label={c.rotate} onClick={rotateSelectedPages}><RotateCw size={16} /></button><button title={c.duplicate} aria-label={c.duplicate} onClick={duplicateSelectedPages}><Copy size={16} /></button><button title={c.delete} aria-label={c.delete} onClick={deleteSelectedPages}><Trash2 size={16} /></button></div>
-      </aside>
-      <main ref={workspaceRef} className="pdf-page-workspace">
-        <div className="page-frame" style={{ width: pageSize.width * zoom, height: pageSize.height * zoom }}>
-          <div className="page-stage" style={{ width: activePage.width * zoom, height: activePage.height * zoom, transform: `translate(-50%, -50%) rotate(${activePage.rotation}deg)` }}>
-            <PageView key={activePage.id} page={activePage} mainPath={inspection.path} mainDocument={pdfDocument} scale={zoom} />
-            <div className={`editor-overlay tool-${activeTool} ${drawing ? "drawing" : ""}`} onPointerDown={handlePagePointerDown} onPointerMove={handlePagePointerMove} onPointerUp={handlePagePointerUp} onPointerCancel={cancelDrawing}>
-              {activePage.image_blocks?.map((image) => <Fragment key={image.id}>
-                <div className={`content-hover-highlight image-hover-highlight ${hoveredImageId === image.id ? "visible" : ""}`} style={place(image.bounds)} />
-                <button type="button" className="image-hit-area" aria-label={language === "es" ? "Seleccionar imagen del PDF" : "Select PDF image"} style={place(image.bounds)} onPointerEnter={() => setHoveredImageId(image.id)} onPointerLeave={() => setHoveredImageId(null)} onClick={() => { if (!drawing) chooseImage(image.id, image.bounds); }} />
-              </Fragment>)}
-              {paragraphRegions.map(({ id, bounds, parts }) => <Fragment key={`paragraph-${id}`}>
-                <div className={`content-hover-highlight ${hoveredParagraphId === id ? "visible" : ""}`} style={place(bounds)} />
-                <button type="button" className="text-hit-area" aria-label={language === "es" ? "Seleccionar párrafo para editar" : "Select paragraph to edit"} style={place(bounds)} onPointerEnter={() => setHoveredParagraphId(id)} onPointerLeave={() => setHoveredParagraphId(null)} onClick={(event) => { if (!drawing) chooseParagraph(id, parts, { x: event.clientX, y: event.clientY }); }} />
-              </Fragment>)}
-              {masks.map((bounds, index) => <div key={`mask-${index}`} className="edit-text-mask" style={place(bounds)} />)}
-              {matches.map((match, index) => match.pageId === activePage.id && match.rects.map((rect, part) => <div key={`match-${index}-${part}`} className={`find-match ${index === currentMatch ? "current" : ""}`} style={place(rect)} />))}
-              {pageObjects.map((item) => {
-                const bounds = draftBounds[item.id] || item.bounds;
-                const selected = selectedIds.includes(item.id);
-                const editing = item.type === "edit_text" && editingTextId === item.id;
-                return <div key={item.id} className={`editor-object object-${item.type} ${selected ? "selected" : ""} ${item.locked ? "locked" : ""}`} style={{ ...place(bounds), color: item.style.color, background: item.type === "redaction" ? item.style.fill : undefined, transform: item.rotation ? `rotate(${item.rotation}deg)` : undefined }}
-                  onPointerDown={(event) => {
-                    if (item.type === "edit_text" && !item.locked && !drawing && !event.shiftKey && !event.ctrlKey) { event.stopPropagation(); startEditing(item.id, { x: event.clientX, y: event.clientY }); } else startDrag(event, item);
-                  }} onPointerMove={dragObject} onPointerUp={finishDrag} onPointerCancel={finishDrag}>
-                  {editing
-                    ? <RichTextEditor key={item.id} object={item} zoom={zoom} initialPoint={editClickPoint.current} fontSource={fontSource} placement={linePlacement(item, zoom)} label={language === "es" ? "Editar párrafo" : "Edit paragraph"} onChange={(text, runs) => mutate({ type: "update-object", id: item.id, changes: { payload: { ...item.payload, text, runs } } }, `typing:${editSession.current}`)} onBlur={() => setEditingTextId((current) => current === item.id ? null : current)} />
-                    : <div className="object-content" style={{ opacity: item.style.opacity ?? 1 }}><ObjectView item={item} bounds={bounds} zoom={zoom} fontSource={fontSource} pageDocument={activePageDocument} pageIndex={activePage.source_index || 0} /></div>}
-                  {selected && isMovable(item) && !drawing && item.type !== "note" && <>
-                    {item.type === "edit_text" && <span className="move-handle" title={c.move} onPointerDown={(event) => startDrag(event, item)}><Move size={12} /></span>}
-                    {CORNERS.map((corner) => <span key={corner} className={`resize-handle ${corner}`} onPointerDown={(event) => startResize(event, item, corner)} />)}
-                  </>}
-                </div>;
-              })}
-              {activePage.crop && <div className="crop-area" style={place(activePage.crop)} />}
-              {(operations.header?.trim() || operations.watermark?.trim() || footerText) && <div className="page-furniture" style={place(visibleArea)}><div style={{ width: furniture.width * zoom, height: furniture.height * zoom, transform: `translate(-50%, -50%) rotate(${-activePage.rotation}deg)`, fontSize: 9 * zoom }}>
-                {operations.header?.trim() && <span style={{ top: 18 * zoom }}>{operations.header}</span>}
-                {operations.watermark?.trim() && <span className="watermark-preview" style={{ top: "50%", fontSize: Math.min(42, 1.7 * furniture.width / operations.watermark.length) * zoom }}>{operations.watermark}</span>}
-                {footerText && <span style={{ bottom: 20 * zoom }}>{footerText}</span>}
-              </div></div>}
-              {activeTool === "ink" && draftPoints.length > 1 && <svg className="draft-ink"><polyline points={draftPoints.map(([x, y]) => `${x * zoom},${y * zoom}`).join(" ")} fill="none" stroke="#172033" strokeWidth={2 * zoom} strokeLinecap="round" strokeLinejoin="round" /></svg>}
-              {draftArea && (draftMarks.length ? draftMarks : [draftArea]).map((bounds, index) => <div key={`draft-${index}`} className="draft-area" style={place(bounds)} />)}
-            </div>
-          </div>
+        <SidebarTabs tab={sidebarTab} onTab={setSidebarTab} labels={c} />
+        <div className="sidebar-panel" id="sidebar-panel" role="tabpanel" aria-labelledby={`sidebar-tab-${sidebarTab}`}>
+          {sidebarTab === "pages" && <>
+            <div className="panel-heading"><strong>{c.pages}</strong><span>{selectedPageIds.length > 1 ? `${selectedPageIds.length}/${document.pages.length}` : document.pages.length}</span></div>
+            <div className="page-actions">{([[c.blank, FilePlus2, () => addPages([{ id: uniqueId("blank"), kind: "blank", width: activePage.width, height: activePage.height, rotation: 0 }])], [c.importPdf, ListPlus, () => void importPdfPages()], [c.imagePage, FileImage, () => void addImagePages()], [c.extractPages, FileOutput, () => void extractSelectedPages()]] as const).map(([title, Icon, action]) => <button key={title} onClick={action} title={title} aria-label={title}><Icon size={16} /></button>)}</div>
+            <ThumbnailList pages={document.pages} activePageId={activePage.id} selectedPageIds={selectedPageIds} mainPath={inspection.path} mainDocument={pdfDocument} onSelect={selectPage} onReorder={(id, targetIndex) => mutate({ type: "reorder-page", id, targetIndex })} labels={c} />
+            <div className="page-manage"><button title={c.rotate} aria-label={c.rotate} onClick={rotateSelectedPages}><RotateCw size={16} /></button><button title={c.duplicate} aria-label={c.duplicate} onClick={duplicateSelectedPages}><Copy size={16} /></button><button title={c.delete} aria-label={c.delete} onClick={deleteSelectedPages}><Trash2 size={16} /></button></div>
+          </>}
+          {sidebarTab === "bookmarks" && <BookmarkPanel bookmarks={currentBookmarks(operations, inspection, document.pages)} pages={document.pages} activePageId={activePage.id} onChange={(bookmarks) => mutate({ type: "document-operations", changes: { bookmarks } })} onGo={showPage} labels={c} />}
+          {sidebarTab === "annotations" && <AnnotationPanel pages={document.pages} objects={document.objects} selectedId={selectedObject?.id} onSelect={(page, annotation) => { if (page.id !== activePage.id) showPage(page.id); chooseAnnotation(page, annotation); }} onRestore={(id) => mutate({ type: "remove-objects", ids: [id] })} labels={c} />}
         </div>
+      </aside>
+      <main ref={workspaceRef} className="pdf-page-workspace" onScroll={trackScroll}>
+        {continuous
+          ? <div className="page-column" style={{ width: layout.width, height: layout.height }}>{document.pages.map((page, index) => {
+            if ((index < firstVisible || index > lastVisible) && page.id !== editingPageId) return null;
+            const width = displaySize(page).width * zoom;
+            return <div key={page.id} className="page-frame" style={{ top: layout.tops[index], left: (layout.width - width) / 2, width, height: layout.heights[index] }}>{renderPage(page, index)}</div>;
+          })}</div>
+          : <div className="page-frame" style={{ width: pageSize.width * zoom, height: pageSize.height * zoom }}>{renderPage(activePage, activeIndex)}</div>}
       </main>
       <aside ref={propertiesRef} className="properties-sidebar">
         <div className="panel-heading"><strong>{selectedObject ? `${c.properties}${selectedIds.length > 1 ? ` (${selectedIds.length})` : ""}` : c.overview}</strong>{selectedObject && <div className="object-arrange-actions">
@@ -854,8 +963,8 @@ export default function PDFEditor({ path, language, onClose }: Props) {
       </aside>
     </div>
     <footer className="pdf-editor-status">
-      <form className="page-jump" onSubmit={(event) => { event.preventDefault(); const page = Number(pageInput); if (Number.isInteger(page) && page > 0) goToPage(page - 1); setPageInput(null); }}><input aria-label={c.goToPage} title={`${c.goToPage} (PageUp / PageDown)`} inputMode="numeric" value={pageInput ?? String(activeIndex + 1)} onFocus={(event) => event.target.select()} onChange={(event) => setPageInput(event.target.value)} onBlur={() => setPageInput(null)} /><span>/ {document.pages.length}</span>{exporting && <span className="export-status">{language === "es" ? "Procesando" : "Processing"} {exportProgress}%</span>}</form>
-      <div>{([[c.fitWidth, MoveHorizontal, () => fitZoom("width")], [c.fitPage, Maximize, () => fitZoom("page")]] as const).map(([title, Icon, action]) => <button key={title} onClick={action} title={title} aria-label={title}><Icon size={16} /></button>)}<button onClick={() => setZoom((value) => clampZoom(value / 1.1))} title={`${c.zoomOut} (Ctrl+-)`} aria-label={c.zoomOut}><ZoomOut size={16} /></button><button className="zoom-value" onClick={() => setZoom(1)} title={`${c.actualSize} (Ctrl+0)`}>{Math.round(zoom * 100)}%</button><button onClick={() => setZoom((value) => clampZoom(value * 1.1))} title={`${c.zoomIn} (Ctrl++)`} aria-label={c.zoomIn}><ZoomIn size={16} /></button></div>
+      <form className="page-jump" onSubmit={(event) => { event.preventDefault(); const page = Number(pageInput); if (Number.isInteger(page) && page > 0) goToPage(page - 1); setPageInput(null); }}><input aria-label={c.goToPage} title={`${c.goToPage} (PageUp / PageDown)`} inputMode="numeric" value={pageInput ?? String(activeIndex + 1)} onFocus={(event) => event.target.select()} onChange={(event) => setPageInput(event.target.value)} onBlur={() => setPageInput(null)} /><span>/ {document.pages.length}</span>{exporting && <span className="export-status">{c.processing} {exportProgress}%</span>}</form>
+      <div>{([[c.continuousView, Rows2, true], [c.singleView, File, false]] as const).map(([title, Icon, value]) => <button key={title} className="view-toggle" aria-pressed={continuous === value} onClick={() => { if (continuous !== value) changeView(value); }} title={title} aria-label={title}><Icon size={16} /></button>)}<i className="status-divider" />{([[c.fitWidth, MoveHorizontal, () => fitZoom("width")], [c.fitPage, Maximize, () => fitZoom("page")]] as const).map(([title, Icon, action]) => <button key={title} onClick={action} title={title} aria-label={title}><Icon size={16} /></button>)}<button onClick={() => setZoom((value) => clampZoom(value / 1.1))} title={`${c.zoomOut} (Ctrl+-)`} aria-label={c.zoomOut}><ZoomOut size={16} /></button><button className="zoom-value" onClick={() => setZoom(1)} title={`${c.actualSize} (Ctrl+0)`}>{Math.round(zoom * 100)}%</button><button onClick={() => setZoom((value) => clampZoom(value * 1.1))} title={`${c.zoomIn} (Ctrl++)`} aria-label={c.zoomIn}><ZoomIn size={16} /></button></div>
     </footer>
     {exportOpen && <div className="editor-modal-backdrop"><section className="editor-export-modal" role="dialog" aria-modal="true" aria-labelledby="pdf-export-title">
       <h2 id="pdf-export-title">{c.saveAs}</h2>
@@ -873,17 +982,19 @@ export default function PDFEditor({ path, language, onClose }: Props) {
         <div className="export-section-heading"><strong>{c.documentOptions}</strong><small>{c.documentOptionsDescription}</small></div>
         <div className="export-check-list">
           <label className="export-check"><input type="checkbox" checked={flattenAnnotations} onChange={(event) => setFlattenAnnotations(event.target.checked)} /><span><strong>{c.flattenAnnotations}</strong><small>{c.flattenAnnotationsDescription}</small></span></label>
-          <label className="export-check"><input type="checkbox" checked={allowFontFallback} onChange={(event) => setAllowFontFallback(event.target.checked)} /><span><strong>{language === "es" ? "Permitir fuente alternativa" : "Allow substitute font"}</strong><small>{language === "es" ? "Usar una fuente similar si la original no contiene los caracteres editados." : "Use a similar font if the original cannot represent the edited characters."}</small></span></label>
+          <label className="export-check"><input type="checkbox" checked={allowFontFallback} onChange={(event) => setAllowFontFallback(event.target.checked)} /><span><strong>{c.allowFontFallback}</strong><small>{c.allowFontFallbackDescription}</small></span></label>
           <label className="export-check"><input type="checkbox" checked={flattenForms} onChange={(event) => setFlattenForms(event.target.checked)} /><span><strong>{c.flattenForms}</strong><small>{c.flattenFormsDescription}</small></span></label>
         </div>
       </section>
 
       <section className="export-section">
-        <div className="export-section-heading"><strong>{c.additionalOutputs}</strong><small>{c.additionalOutputsDescription}</small></div>
+        <div className="export-section-heading"><strong>{c.additionalOutputs}</strong><small>{protection.enabled ? c.outputsNeedNoPassword : c.additionalOutputsDescription}</small></div>
         <div className="post-action-grid">
-          {([['images', language === 'es' ? 'Páginas como imágenes' : 'Pages as images'], ['word', 'Word (.docx)'], ['text', language === 'es' ? 'Texto extraído' : 'Extracted text'], ['embedded_images', language === 'es' ? 'Imágenes incrustadas' : 'Embedded images']] as const).map(([action, label]) => <label className="export-check" key={action}><input type="checkbox" checked={postActions.includes(action)} onChange={(event) => setPostActions((current) => event.target.checked ? [...current, action] : current.filter((item) => item !== action))} /><span>{label}</span></label>)}
+          {([['images', c.outputImages], ['word', 'Word (.docx)'], ['text', c.outputText], ['embedded_images', c.outputEmbeddedImages]] as const).map(([action, label]) => <label className="export-check" key={action}><input type="checkbox" disabled={protection.enabled} checked={!protection.enabled && postActions.includes(action)} onChange={(event) => setPostActions((current) => event.target.checked ? [...current, action] : current.filter((item) => item !== action))} /><span>{label}</span></label>)}
         </div>
       </section>
+
+      <ProtectionSettings value={protection} onChange={setProtection} sourceProtected={inspection.encrypted} labels={c} />
 
       <section className="export-section">
         <div className="export-section-heading"><strong>{c.digitalSign}</strong><small>{c.signatureDescription}</small></div>
@@ -893,7 +1004,7 @@ export default function PDFEditor({ path, language, onClose }: Props) {
 
       {error && <div ref={revealError} className="editor-error-banner" role="alert">{error}</div>}
       {exporting && <div className="editor-export-progress"><span style={{ width: `${exportProgress}%` }} /></div>}
-      <div className="modal-actions"><button className="secondary-button" onClick={() => { if (exporting && activeExport.current) void cancelOperation(activeExport.current.id); else setExportOpen(false); }}>{c.cancel}</button><button className="primary-button" disabled={exporting} onClick={() => void exportPdf()}><Save size={16} />{c.export}</button></div>
+      <div className="modal-actions"><button className="secondary-button" onClick={() => { if (exporting && activeExport.current) void cancelOperation(activeExport.current.id); else { setExportOpen(false); setProtection(NO_PROTECTION); } }}>{c.cancel}</button><button className="primary-button" disabled={exporting} onClick={() => void exportPdf()}><Save size={16} />{c.export}</button></div>
     </section></div>}
   </section>;
 }

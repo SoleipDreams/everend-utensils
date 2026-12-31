@@ -25,7 +25,8 @@ class OperationDefinition:
     parameters: Tuple[str, ...] = ()
     dependency_hint: str = ""
     execution_mode: str = "batch"
-    # each: procesa cada archivo por separado; combine: une todos en un resultado; single: un solo archivo.
+    # each: procesa cada archivo por separado; combine: une todos en un resultado;
+    # compare: contrasta dos archivos; single: un solo archivo.
     batch_mode: str = "single"
     # Las operaciones para agentes se publican en MCP y CLI, pero no en el catálogo visual.
     agent_only: bool = False

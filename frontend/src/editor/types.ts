@@ -1,5 +1,28 @@
 export type PdfBounds = { x: number; y: number; width: number; height: number };
 
+/** An annotation that the PDF already had, as inspect_pdf describes it. */
+export type PdfAnnotation = {
+  xref: number;
+  type: string;
+  bounds: PdfBounds;
+  text: string;
+  author: string;
+  color: string | null;
+  fill: string | null;
+  opacity: number;
+  stroke_width: number;
+  can_edit_color: boolean;
+  rects?: PdfBounds[];
+  strokes?: Array<Array<[number, number]>>;
+  font_size?: number;
+};
+
+/** A bookmark without page only groups the ones below it. */
+export type PdfBookmark = { title: string; page_id: string | null; level: number };
+
+/** Never part of the document, because the document is stored in local drafts. */
+export type PdfEncryption = { user_password: string; owner_password?: string; allow_print: boolean; allow_copy: boolean; allow_modify: boolean };
+
 export type PdfPageDescriptor = {
   id: string;
   kind: "source" | "blank" | "image";
@@ -10,6 +33,7 @@ export type PdfPageDescriptor = {
   height: number;
   rotation: number;
   crop?: PdfBounds;
+  annotations?: PdfAnnotation[];
   image_blocks?: Array<{ id: string; bounds: PdfBounds }>;
   text_blocks?: Array<{
     text: string;
@@ -41,7 +65,8 @@ export type PdfObjectType =
   | "redaction"
   | "stamp"
   | "form_field"
-  | "edit_image";
+  | "edit_image"
+  | "edit_annotation";
 
 export type PdfEditorObject = {
   id: string;
@@ -69,6 +94,8 @@ export type PdfDocumentOperations = {
   header?: string;
   footer?: string;
   page_numbers?: boolean;
+  /** Missing means that the original bookmarks are kept. */
+  bookmarks?: PdfBookmark[];
   metadata?: Record<string, string>;
 };
 
@@ -93,7 +120,7 @@ export type PdfInspection = {
   has_xfa: boolean;
   encrypted: boolean;
   metadata: Record<string, string>;
-  table_of_contents: unknown[];
+  table_of_contents: Array<[number, string, number]>;
 };
 
 export type DocumentEditManifestV1 = {
@@ -107,6 +134,7 @@ export type DocumentEditManifestV1 = {
     allow_font_fallback?: boolean;
     flatten_annotations: boolean;
     flatten_forms: boolean;
+    encryption?: PdfEncryption;
     post_actions: Array<"images" | "word" | "text" | "embedded_images">;
   };
 };

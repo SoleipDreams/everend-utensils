@@ -72,6 +72,40 @@ class EditScriptTests(TemporaryCase):
         self.assertAlmostEqual(baselines["Contrato con Everend por 1000 euros"], 72, delta=0.5)
         self.assertAlmostEqual(baselines["Linea vecina que debe quedarse"], 86, delta=0.5)
 
+    def test_asian_scripts_are_drawn_with_a_font_that_has_them(self):
+        document, _ = self.edit(
+            {"action": "replace_text", "find": "ACME", "replace": "世界"},
+            {"action": "add_text", "page": 1, "text": "承認済 완료", "x": 72, "y": 400, "width": 300, "height": 40},
+        )
+        spans = [span for block in document[0].get_text("dict")["blocks"] for line in block.get("lines", []) for span in line["spans"]]
+        drawn = {span["font"] for span in spans if any(ord(character) > 0x2E00 for character in span["text"])}
+        self.assertEqual({"Droid Sans Fallback Regular"}, drawn)
+
+    def test_accented_capitals_are_not_clipped(self):
+        for index, text in enumerate(("Compañía Ñandú", "Mundo")):
+            with fitz.open() as document:
+                document.new_page().insert_text((72, 72 if index else 20), text, fontsize=16)
+                document.save(self.root / "acento.pdf")
+            target = self.root / f"acento{index}.pdf"
+            PDFEditScript().apply(self.root / "acento.pdf", target, [{"action": "replace_text", "find": text, "replace": "ÑÁÉ"}])
+            with fitz.open(target) as document:
+                baseline = 72 if index else 20
+                pixmap = document[0].get_pixmap(dpi=288, clip=(60, 0, 200, baseline + 8), alpha=False)
+                rows = [y for y in range(pixmap.height) if min(pixmap.samples[y * pixmap.stride:(y + 1) * pixmap.stride]) < 100]
+                # Una mayúscula de 16 pt con tilde mide unos 14,5 pt sobre la línea base.
+                self.assertGreater(baseline - rows[0] / 4, 14)
+
+    def test_bookmarks_follow_their_pages(self):
+        document, _ = self.edit(
+            {"action": "bookmarks", "items": [{"title": "Inicio", "page": 1}, {"title": "Detalle", "page": 3, "level": 2}, {"title": "Fuera", "page": 2}]},
+            {"action": "delete_pages", "pages": "2"},
+        )
+        self.assertEqual(document.get_toc(), [[1, "Inicio", 1], [2, "Detalle", 2]])
+        self.assertEqual(inspect_for_agent(self.root / "resultado.pdf")["bookmarks"][1], {"title": "Detalle", "page": 2, "level": 2})
+        for items in ([{"title": "A", "page": 1, "level": 2}], [{"title": "", "page": 1}], [{"title": "A", "page": 9}]):
+            with self.subTest(items=items), self.assertRaises(ValueError):
+                PDFEditScript().apply(self.pdf, self.root / "x.pdf", [{"action": "bookmarks", "items": items}])
+
     def test_long_replacement_reflows_the_paragraph(self):
         target, _ = self.edit({"action": "replace_text", "find": "ACME", "replace": "Everend Utensils Sociedad Limitada"})
         with fitz.open(target) as document:
@@ -192,6 +226,34 @@ class McpTests(TemporaryCase):
                             edits=[{"action": "replace_text", "find": "ACME", "replace": "Everend"}]).structured_content
         self.assertEqual(len(payload["output_files"]), 2)
         self.assertEqual(payload["details"][0]["edits"][0]["matches"], 2)
+
+    def test_password_is_never_written_to_the_history(self):
+        secret = "clave-muy-secreta"
+        original = self.store.enqueue
+        owners = []
+        self.store.enqueue = lambda *args: (owners.append(args[7]), original(*args))[1]
+        result = self.call("run_protect_pdf", input_files=[str(self.files[0])], password=secret)
+        self.assertEqual(result.structured_content["status"], "completed")
+        self.assertEqual(owners, [os.getpid()])
+        self.assertNotIn(secret, json.dumps(self.store.list_jobs()))
+        for path in self.root.glob("jobs.sqlite3*"):
+            self.assertNotIn(secret.encode(), path.read_bytes())
+        locked = result.structured_content["output_files"][0]
+        with fitz.open(locked) as document:
+            self.assertTrue(document.authenticate(secret))
+        self.store.add_approved_folder(Path(locked).parent)
+        wrong = self.call("run_unlock_pdf", input_files=[locked], password="otra")
+        self.assertTrue(wrong.is_error)
+        self.assertIn("no es correcta", wrong.structured_content["error"])
+        self.assertFalse(self.call("run_unlock_pdf", input_files=[locked], password=secret).is_error)
+
+    def test_compare_returns_the_differences(self):
+        changed = self.call("run_edit_pdf", input_files=[str(self.files[0])], edits=[{"action": "replace_text", "find": "1000", "replace": "2000"}])
+        self.store.add_approved_folder(self.root / "out")
+        result = self.call("run_compare_pdfs", input_files=[str(self.files[0]), changed.structured_content["output_files"][0]], wait_seconds=30)
+        comparison = result.structured_content["comparison"]
+        self.assertEqual([(item["before"], item["after"]) for item in comparison["differences"]], [("1000", "2000")])
+        self.assertTrue(self.call("run_compare_pdfs", input_files=[str(self.files[0])]).is_error)
 
     def test_nothing_outside_approved_folders(self):
         logo = self.root / "logo.png"

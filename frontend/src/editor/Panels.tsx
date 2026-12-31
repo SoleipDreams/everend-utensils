@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { Crop, ImageOff, ImagePlus, RotateCcw, Trash2 } from "lucide-react";
-import { objectTypeLabel, type EditorLabels } from "./labels";
+import { annotationTypeLabel, objectTypeLabel, type EditorLabels } from "./labels";
 import type { TextRun } from "./textEdits";
-import type { PdfBounds, PdfDocumentOperations, PdfEditorObject, PdfInspection, PdfPageDescriptor } from "./types";
+import type { PdfAnnotation, PdfBounds, PdfDocumentOperations, PdfEditorObject, PdfInspection, PdfPageDescriptor } from "./types";
 
 /** Typing "1" on the way to "120" must not be rewritten, so the text stays local until it is a number. */
 function NumberInput({ value, onChange, min }: { value: number; onChange: (value: number) => void; min?: number }) {
@@ -40,6 +40,18 @@ export function ObjectProperties({ object, onChange, onDelete, onRevert, onRepla
   };
   const family = Object.keys(FONT_VARIANTS).find((key) => FONT_VARIANTS[key].includes(object.style.font_name || "helv")) || "helv";
   const variant = Math.max(0, FONT_VARIANTS[family].indexOf(object.style.font_name || "helv"));
+
+  if (type === "edit_annotation") {
+    const original = object.payload.original as PdfAnnotation;
+    return <div className="property-form">
+      <span className="property-type annotation-type">{annotationTypeLabel(original.type, c)}</span>
+      {original.author && <p className="annotation-author">{c.annotationAuthor}: {original.author}</p>}
+      <label className="annotation-field">{original.type === "FreeText" ? c.text : c.annotationComment}<textarea value={String(object.payload.text ?? original.text)} onChange={(event) => updatePayload({ text: event.target.value === original.text ? undefined : event.target.value })} /></label>
+      {original.can_edit_color && <label className="annotation-field">{c.color}<input type="color" value={String(object.payload.color ?? original.color ?? "#000000")} onChange={(event) => updatePayload({ color: event.target.value === original.color ? undefined : event.target.value })} /></label>}
+      <button className="secondary-button compact" onClick={onRevert}><RotateCcw size={15} />{c.revert}</button>
+      <button className="danger-property" onClick={onDelete}><Trash2 size={15} />{c.deleteAnnotation}</button>
+    </div>;
+  }
 
   return <div className="property-form">
     <span className="property-type">{objectTypeLabel(type, c)}</span>

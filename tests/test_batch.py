@@ -3,10 +3,12 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import fitz
 from PIL import Image
 
+from src.core.job_queue import JobStore, recover_abandoned_jobs
 from src.core.models import CancellationToken, OperationRequest
 from src.core.operation_service import OperationService
 from src.processors.pdf_processor import PDFProcessor
@@ -155,6 +157,20 @@ class BatchTests(unittest.TestCase):
         self.assertTrue(expand_paths([self.root / "docs"], {".pdf"}, limit=1)["truncated"])
         with self.assertRaises(FileNotFoundError):
             expand_paths([self.root / "nada"])
+
+
+
+class OwnedJobTests(unittest.TestCase):
+    def test_a_job_that_needs_a_secret_only_runs_in_its_process(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+            store = JobStore(Path(directory) / "jobs.sqlite3")
+            dead = 2**22 + 12345
+            job = store.enqueue("unlock_pdf", ["a.pdf"], {"password": "x"}, owner_pid=dead)
+            self.assertEqual(job["parameters"], {})
+            self.assertIsNone(store.claim_next(1))
+            with patch("src.core.job_queue._process_exists", return_value=False):
+                recover_abandoned_jobs(store)
+            self.assertEqual(store.get_job(job["id"])["status"], "interrupted")
 
 
 if __name__ == "__main__":

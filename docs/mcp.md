@@ -70,9 +70,21 @@ Cada llamada espera hasta 20 segundos (`wait_seconds`) y devuelve el resultado s
 }
 ```
 
-Acciones disponibles: `replace_text`, `add_text`, `highlight`, `underline`, `strikeout`, `redact`, `add_image`, `add_note`, `add_link`, `fill_form`, `rotate_pages`, `delete_pages`, `arrange_pages` y `document`. Las páginas empiezan en 1 y se numeran según el original. Las coordenadas son puntos desde la esquina superior izquierda.
+Acciones disponibles: `replace_text`, `add_text`, `highlight`, `underline`, `strikeout`, `redact`, `add_image`, `add_note`, `add_link`, `fill_form`, `rotate_pages`, `delete_pages`, `arrange_pages`, `bookmarks` y `document`. Las páginas empiezan en 1 y se numeran según el original. Las coordenadas son puntos desde la esquina superior izquierda.
 
-`redact` elimina el contenido, no solo lo cubre. Se ejecuta antes que las demás ediciones, se comprueba en el archivo generado y falla si no encuentra el texto. No reconoce texto dentro de imágenes: en documentos escaneados hay que indicar el área.
+`redact` elimina el contenido, no solo lo cubre. Se ejecuta antes que las demás ediciones, se comprueba en el archivo generado y falla si no encuentra el texto. No reconoce texto dentro de imágenes: en documentos escaneados hay que indicar el área o usar antes `run_ocr_pdf`.
+
+### Documentos escaneados, comparación y tablas
+
+- `run_ocr_pdf` crea una copia con texto buscable. `inspect_pdf` indica en `scanned_pages` cuándo hace falta. En Windows usa el reconocimiento incluido en el sistema, con los idiomas que tenga instalados; en macOS y Linux necesita Tesseract.
+- `run_compare_pdfs` recibe dos archivos, primero la versión anterior. La respuesta incluye `comparison`, con hasta 100 diferencias y su página, además de un PDF con los cambios marcados.
+- `run_pdf_tables_to_excel` guarda una hoja por tabla.
+
+### Contraseñas
+
+`run_protect_pdf` y `run_unlock_pdf` reciben `password`. La contraseña no se escribe en la cola ni en el historial: solo existe en la memoria del proceso que recibió la petición, así que ese mismo proceso ejecuta el trabajo. El cliente de IA sí la ve, igual que cualquier otro argumento.
+
+En la línea de comandos, `--set password=…` puede quedar en el historial de la terminal. Para evitarlo, envía los ajustes con `--params -` por la entrada estándar.
 
 ## Línea de comandos
 
@@ -98,7 +110,7 @@ Códigos de salida: `0` todo correcto, `1` la operación falló, `2` argumentos 
 4. Desde el cliente, llama primero a `list_approved_folders` y `list_approved_files` para descubrir entradas válidas.
 5. Ejecuta la herramienta deseada, con archivos concretos o con una carpeta completa. El trabajo se añade a una cola persistente FIFO que permite un único trabajo activo entre la aplicación y los servidores MCP locales.
 
-El historial conserva parámetros, estado, rutas y resultados, no copias de los archivos. Cerrar la ventana la oculta en la bandeja y mantiene el motor disponible. Seleccionar **Salir** en el menú contextual detiene el motor; los trabajos pendientes o activos quedan marcados como interrumpidos y no se reanudan automáticamente al iniciar otra vez.
+El historial conserva parámetros (excepto contraseñas), estado, rutas y resultados, no copias de los archivos. Cerrar la ventana la oculta en la bandeja y mantiene el motor disponible. Seleccionar **Salir** en el menú contextual detiene el motor; los trabajos pendientes o activos quedan marcados como interrumpidos y no se reanudan automáticamente al iniciar otra vez.
 
 ## Inicio de Windows
 

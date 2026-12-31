@@ -11,6 +11,7 @@ from .operation_registry import OperationRegistry
 from ..processors.audio_processor import AudioProcessor
 from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
+from ..processors.pdf_tools import PDFTools
 from ..processors.pdf_edit_script import PDFEditScript
 from ..processors.video_downloader import VideoDownloader
 from ..processors.video_converter import AUDIO_OUTPUT_CODECS, VideoConverter
@@ -103,6 +104,10 @@ class OperationService:
         elif operation == "merge_pdfs":
             output = self._output("pdf", files[0].stem, "fusionado", ".pdf")
             outputs = [self.pdf_processor.merge_pdfs(files, output)]
+        elif operation == "compare_pdfs":
+            output = self._output("pdf", files[1].stem, "comparado", ".pdf")
+            metadata.update(PDFTools.compare_pdfs(files[0], files[1], output, lambda value: self._report(progress_callback, 10 + int(value * 0.88)), token))
+            outputs = [output]
         elif operation == "images_to_pdf":
             output = self._output("pdf", "imagenes", "pdf", ".pdf")
             outputs = [self.pdf_processor.images_to_pdf(files, output)]
@@ -138,6 +143,8 @@ class OperationService:
             raise ValueError(f"Nivel de compresión no compatible: {params.get('compression')}")
         if operation == "pdf_to_images" and not 36 <= int(params.get("dpi") or 200) <= 1200:
             raise ValueError("La resolución debe estar entre 36 y 1200 DPI.")
+        if operation in {"protect_pdf", "unlock_pdf"} and not str(params.get("password") or ""):
+            raise ValueError("Escribe la contraseña para continuar.")
         if operation == "edit_pdf":
             PDFEditScript.validate(params.get("edits"))
         if operation == "convert_video":
@@ -307,6 +314,25 @@ class OperationService:
                 "language": result.get("language", params.get("language", "es")),
                 "segments": result.get("segments", 0),
             }
+        if operation == "ocr_pdf":
+            output = self._output("pdf", source.stem, "ocr", ".pdf")
+            report_status("Reconociendo texto…")
+            details = PDFTools.ocr_pdf(source, output, str(params.get("ocr_language") or "auto"), bool(params.get("all_pages", False)), report_progress, token)
+            if not details["words"]:
+                details.setdefault("note", "No hay páginas escaneadas: el texto ya se puede seleccionar.")
+                return [], details
+            return [output], details
+        if operation == "pdf_tables_to_excel":
+            output = self._output("sheet", source.stem, "tablas", ".xlsx")
+            details = PDFTools.tables_to_excel(source, output, report_progress, token)
+            return ([output] if details["tables"] else []), details
+        if operation == "protect_pdf":
+            output = self._output("pdf", source.stem, "protegido", ".pdf")
+            permissions = {name: bool(params.get(name, name == "allow_print")) for name in ("allow_print", "allow_copy", "allow_modify")}
+            return [PDFTools.protect_pdf(source, output, str(params["password"]), **permissions)], {}
+        if operation == "unlock_pdf":
+            output = self._output("pdf", source.stem, "sin_clave", ".pdf")
+            return [PDFTools.unlock_pdf(source, output, str(params["password"]))], {}
         if operation == "edit_pdf":
             output = self._output("pdf", source.stem, "editado", ".pdf")
             details = PDFEditScript().apply(source, output, params["edits"], progress_callback=report_progress, cancellation_token=token)

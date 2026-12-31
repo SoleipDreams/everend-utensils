@@ -4,7 +4,10 @@ import { groupTextLines, paragraphAlignment, type PdfTextSpan } from "./textLayo
 import type { PdfBounds, PdfEditorDocument, PdfEditorObject, PdfPageDescriptor } from "./types";
 
 export type TextRun = { text: string; font?: string; font_xref?: number | null; size?: number; color?: number; flags?: number; bounds?: PdfBounds; origin?: [number, number]; ascender?: number | null; descender?: number | null };
-export type TextMatch = { pageId: string; paragraphId: number; objectId?: string; start: number; end: number; rects: PdfBounds[] };
+/** A match is either in a paragraph of the PDF or in a text object added by the user. */
+export type TextMatch = { pageId: string; paragraphId?: number; objectId?: string; start: number; end: number; rects: PdfBounds[] };
+/** A fragment of a paragraph that remembers its line. Separators join lines and belong to none. */
+type LineRun = TextRun & { line: number; separator?: boolean };
 
 export function pdfFontName(font: string, flags: number) {
   const bold = Boolean(flags & 16) || /bold/i.test(font);
@@ -17,19 +20,69 @@ export function pdfFontName(font: string, flags: number) {
 
 export function paragraphIdOf(block: PdfTextSpan, index: number) { return block.paragraph_id ?? -(index + 2); }
 
+const LIST_MARKER = /^\s*(?:\d{1,3}[.)]|[a-z]\)|[-–—•·▪●○*])\s/i;
+
+/**
+ * Lines that were written apart, like an address or a list, as opposed to one text that wraps.
+ * A line that wraps has no room for the first word of the next one.
+ */
+export function independentBreaks(lines: PdfTextSpan[][]): boolean[] {
+  const right = (line: PdfTextSpan[]) => Math.max(...line.map((part) => part.bounds.x + part.bounds.width));
+  const edge = Math.max(...lines.map(right));
+  const size = Math.max(...lines.flat().map((part) => part.size));
+  const roomy = lines.slice(1).map((line, index) => {
+    const [first] = line;
+    const word = first.text.trim().split(/\s/)[0];
+    return edge - right(lines[index]) > first.bounds.width * word.length / Math.max(1, first.text.trim().length) + 1.5 * size;
+  });
+  const count = roomy.filter(Boolean).length;
+  const narrow = edge - Math.min(...lines.flat().map((part) => part.bounds.x)) < 20 * size;
+  // The longest line never has room, so the others decide for it.
+  const all = count > 0 && (narrow ? count * 2 >= roomy.length : count * 2 > roomy.length);
+  return lines.slice(1).map((line, index) => all || roomy[index] || LIST_MARKER.test(line.map((part) => part.text).join("")));
+}
+
+function partRun(part: PdfTextSpan): TextRun {
+  return { text: part.text, font: part.font, font_xref: part.font_xref, size: part.size, color: part.color, flags: part.flags || 0, bounds: part.bounds, origin: part.origin, ascender: part.ascender, descender: part.descender };
+}
+
+/** Fragments of all lines, using the edited text of the lines that were edited on their own. */
+function lineRuns(lines: PdfTextSpan[][], edits?: Map<number, PdfEditorObject>): LineRun[] {
+  const breaks = independentBreaks(lines);
+  const result: LineRun[] = [];
+  let previous = "";
+  lines.forEach((parts, line) => {
+    const edit = edits?.get(line);
+    const runs = edit ? placedRuns(edit) : parts.map(partRun);
+    const text = runs.map((run) => run.text).join("");
+    if (line > 0) {
+      const separator = breaks[line - 1] ? "\n" : /\s$/.test(previous) || /^\s/.test(text) || /\S-$/.test(previous) ? "" : " ";
+      if (separator) result.push({ ...(runs[0] || partRun(parts[0])), text: separator, bounds: undefined, line, separator: true });
+    }
+    result.push(...runs.map((run) => ({ ...run, line })));
+    previous = text;
+  });
+  return result;
+}
+
+/** Separators become the start of the next fragment, which keeps one fragment per font. */
+function joinRuns(items: LineRun[]): TextRun[] {
+  const result: TextRun[] = [];
+  let pending = "";
+  for (const { line: _line, separator, ...run } of items) {
+    if (separator) { pending += run.text; continue; }
+    result.push({ ...run, text: pending + run.text });
+    pending = "";
+  }
+  return result;
+}
+
 /** Join the fragments of a paragraph into flowing text that keeps the font of each part. */
 export function buildParagraph(parts: PdfTextSpan[]) {
   const lines = groupTextLines(parts);
+  const runs = joinRuns(lineRuns(lines));
   const ordered = lines.flat();
-  let text = "";
-  const runs = lines.flatMap((line, lineIndex) => line.map((part, partIndex) => {
-    const lineBreak = lineIndex > 0 && partIndex === 0;
-    const separator = lineBreak && text && !/\s$/.test(text) && !/^\s/.test(part.text) ? " " : "";
-    const runText = separator + part.text;
-    text += runText;
-    return { text: runText, font: part.font, font_xref: part.font_xref, size: part.size, color: part.color, flags: part.flags || 0, bounds: part.bounds, origin: part.origin, ascender: part.ascender, descender: part.descender };
-  }));
-  return { text, runs, parts: ordered, lines, bounds: unionBounds(ordered.map((part) => part.bounds)) };
+  return { text: runs.map((run) => run.text).join(""), runs, parts: ordered, lines, bounds: unionBounds(ordered.map((part) => part.bounds)) };
 }
 
 /** Free space around a paragraph, so a slightly longer text neither wraps nor overflows on export. */
@@ -105,25 +158,48 @@ export function isTextEdited(item: PdfEditorObject): boolean {
   return current.length !== before.length || current.some((value, index) => value !== before[index]);
 }
 
-/** Lowercase without accents, one output character per input character so offsets stay valid. */
+/** Lowercase without accents or line breaks, one output character per input character so offsets stay valid. */
 function fold(value: string) {
-  return Array.from({ length: value.length }, (_, index) => value.charAt(index).normalize("NFD").charAt(0).toLowerCase().charAt(0)).join("");
+  return Array.from({ length: value.length }, (_, index) => /\s/.test(value.charAt(index)) ? " " : value.charAt(index).normalize("NFD").charAt(0).toLowerCase().charAt(0)).join("");
 }
 
 let measuring: CanvasRenderingContext2D | null | undefined;
 
-/** Share of the run's width before `index`, measured with a similar font because letters differ in width. */
-function widthShare(run: TextRun, text: string, index: number) {
-  if (index <= 0) return 0;
-  if (index >= text.length) return 1;
+/** Width in points measured with a similar font, because letters differ in width. */
+function textWidth(run: TextRun, text: string) {
   if (measuring === undefined) measuring = typeof window === "undefined" ? null : window.document.createElement("canvas").getContext("2d");
-  if (!measuring) return index / text.length;
+  const size = run.size || 11;
+  if (!measuring) return text.length * size * 0.5;
   const name = pdfFontName(run.font || "", run.flags || 0);
   const family = name.startsWith("ti") ? "Times New Roman, serif" : name.startsWith("co") ? "Courier New, monospace" : "Arial, sans-serif";
   const bold = /^(hebo|hebi|tibo|tibi|cobo|cobi)$/.test(name) ? "bold " : "";
   measuring.font = `${/^(heit|hebi|tiit|tibi|coit|cobi)$/.test(name) ? "italic " : ""}${bold}100px ${family}`;
-  const total = measuring.measureText(text).width;
-  return total ? measuring.measureText(text.slice(0, index)).width / total : index / text.length;
+  return measuring.measureText(text).width * size / 100;
+}
+
+function widthShare(run: TextRun, text: string, index: number) {
+  if (index <= 0) return 0;
+  if (index >= text.length) return 1;
+  const total = textWidth(run, text);
+  return total ? textWidth(run, text.slice(0, index)) / total : index / text.length;
+}
+
+/** Fragments of an edited text. Old drafts only have the text. */
+function storedRuns(edit: PdfEditorObject): TextRun[] {
+  const text = String(edit.payload.text || "");
+  const runs = edit.payload.runs as TextRun[] | undefined;
+  return runs && runs.map((run) => run.text).join("") === text ? runs : [{ text, size: edit.style.font_size, font: edit.style.font_name }];
+}
+
+/** Fragments of an edited line with the place where they are drawn now. */
+function placedRuns(edit: PdfEditorObject): TextRun[] {
+  const height = unionBounds(edit.payload.original_bounds as PdfBounds[]).height;
+  let x = edit.bounds.x;
+  return storedRuns(edit).map((run) => {
+    const width = textWidth(run, run.text);
+    x += width;
+    return { ...run, bounds: { x: x - width, y: edit.bounds.y, width, height } };
+  });
 }
 
 function matchRects(runs: TextRun[], start: number, end: number, fallback: PdfBounds): PdfBounds[] {
@@ -145,36 +221,58 @@ function matchRects(runs: TextRun[], start: number, end: number, fallback: PdfBo
   return rects.length ? rects : [fallback];
 }
 
+function paragraphsOf(page: PdfPageDescriptor) {
+  const paragraphs = new Map<number, PdfTextSpan[]>();
+  (page.text_blocks || []).forEach((block, index) => {
+    const id = paragraphIdOf(block, index);
+    const parts = paragraphs.get(id);
+    if (parts) parts.push(block); else paragraphs.set(id, [block]);
+  });
+  return paragraphs;
+}
+
+/** A paragraph is edited either as a whole or line by line. Line edits store the number of their line. */
+export function paragraphEdits(objects: PdfEditorObject[], pageId: string, paragraphId: number) {
+  const edits = objects.filter((item) => item.type === "edit_text" && item.page_id === pageId && item.payload.paragraph_id === paragraphId);
+  return {
+    whole: edits.find((item) => item.payload.line === undefined),
+    lines: new Map(edits.filter((item) => item.payload.line !== undefined).map((item) => [Number(item.payload.line), item])),
+  };
+}
+
 export function findInDocument(document: PdfEditorDocument, query: string): TextMatch[] {
   const needle = fold(query);
   if (!needle.trim()) return [];
-  const edits = new Map(document.objects.filter((item) => item.type === "edit_text" && item.payload.paragraph_id !== undefined).map((item) => [`${item.page_id}:${item.payload.paragraph_id}`, item]));
+  const objects = new Map<string, PdfEditorObject[]>();
+  for (const item of document.objects) if (["edit_text", "text", "stamp"].includes(item.type)) objects.set(item.page_id, [...(objects.get(item.page_id) || []), item]);
   const matches: TextMatch[] = [];
+  const search = (text: string, found: (start: number, end: number) => TextMatch) => {
+    const haystack = fold(text);
+    for (let start = haystack.indexOf(needle); start >= 0; start = haystack.indexOf(needle, start + needle.length)) matches.push(found(start, start + needle.length));
+  };
   for (const page of document.pages) {
-    const paragraphs = new Map<number, PdfTextSpan[]>();
-    (page.text_blocks || []).forEach((block, index) => {
-      const id = paragraphIdOf(block, index);
-      paragraphs.set(id, [...(paragraphs.get(id) || []), block]);
-    });
-    for (const [paragraphId, parts] of paragraphs) {
-      const edit = edits.get(`${page.id}:${paragraphId}`);
-      const edited = edit && isTextEdited(edit);
-      const original = buildParagraph(parts);
-      // Positions inside an edited text are only known to the browser, so its paragraph is marked.
-      const source = edited ? { text: String(edit.payload.text || ""), runs: [] as TextRun[], bounds: { ...original.bounds, x: edit.bounds.x, y: edit.bounds.y } } : original;
-      const haystack = fold(source.text);
-      for (let start = haystack.indexOf(needle); start >= 0; start = haystack.indexOf(needle, start + needle.length)) {
-        const end = start + needle.length;
-        matches.push({ pageId: page.id, paragraphId, objectId: edit?.id, start, end, rects: matchRects(source.runs, start, end, source.bounds) });
+    const pageObjects = objects.get(page.id) || [];
+    for (const [paragraphId, parts] of paragraphsOf(page)) {
+      const { whole, lines } = paragraphEdits(pageObjects, page.id, paragraphId);
+      const bounds = unionBounds(parts.map((part) => part.bounds));
+      if (whole && isTextEdited(whole)) {
+        // Positions inside a reflowed text are only known to the browser, so its paragraph is marked.
+        search(String(whole.payload.text || ""), (start, end) => ({ pageId: page.id, paragraphId, start, end, rects: [{ ...bounds, x: whole.bounds.x, y: whole.bounds.y }] }));
+      } else {
+        const runs = lineRuns(groupTextLines(parts), lines);
+        search(runs.map((run) => run.text).join(""), (start, end) => ({ pageId: page.id, paragraphId, start, end, rects: matchRects(runs, start, end, bounds) }));
       }
+    }
+    for (const item of pageObjects) {
+      if (item.type !== "edit_text") search(String(item.payload.text || ""), (start, end) => ({ pageId: page.id, objectId: item.id, start, end, rects: [item.bounds] }));
     }
   }
   return matches;
 }
 
 /** The replacement takes the style of the first replaced character. */
-export function replaceInRuns(runs: TextRun[], start: number, end: number, replacement: string): TextRun[] {
-  const result: TextRun[] = [];
+export function replaceInRuns<Run extends TextRun>(runs: Run[], start: number, end: number, replacement: string): Run[] {
+  const result: Run[] = [];
   let offset = 0;
   let inserted = false;
   for (const run of runs) {
@@ -191,28 +289,81 @@ export function replaceInRuns(runs: TextRun[], start: number, end: number, repla
   return result;
 }
 
+function withRuns(object: PdfEditorObject, runs: TextRun[]): PdfEditorObject {
+  return { ...object, payload: { ...object.payload, runs, text: runs.map((run) => run.text).join("") } };
+}
+
+function saveObject(object: PdfEditorObject, existing?: PdfEditorObject): EditorMutation {
+  return existing ? { type: "update-object", id: existing.id, changes: { payload: object.payload } } : { type: "add-object", object };
+}
+
+/** Same rule as the edits made by an AI: a changed line stays alone while it does not run into anything. */
+function lineFits(page: PdfPageDescriptor, parts: PdfTextSpan[], line: PdfTextSpan[], runs: TextRun[]) {
+  if (!runs.map((run) => run.text).join("").trim()) return false;
+  const bounds = unionBounds(line.map((part) => part.bounds));
+  const edge = Math.max(...parts.map((part) => part.bounds.x + part.bounds.width));
+  const growth = runs.reduce((total, run) => total + textWidth(run, run.text), 0) - line.reduce((total, part) => total + textWidth(part, part.text), 0);
+  const own = new Set(parts);
+  const right = bounds.x + bounds.width;
+  const limit = Math.min(page.width - Math.min(24, bounds.x), ...(page.text_blocks || []).filter((block) => !own.has(block) && block.bounds.x >= right && block.bounds.y < bounds.y + bounds.height && bounds.y < block.bounds.y + block.bounds.height).map((block) => block.bounds.x - 4));
+  // The limit leaves 2% for the real font, which may be wider than the one measured here.
+  return right + growth <= Math.min(edge + 2 * Math.max(...line.map((part) => part.size)), limit - 0.02 * bounds.width);
+}
+
+/** Edit a paragraph as a whole, taking over the lines that were edited on their own. */
+export function wholeParagraphEdit(document: PdfEditorDocument, page: PdfPageDescriptor, paragraphId: number, zIndex: number): { object: PdfEditorObject; mutation: EditorMutation } {
+  const parts = paragraphsOf(page).get(paragraphId) || [];
+  const { lines } = paragraphEdits(document.objects, page.id, paragraphId);
+  const object = paragraphObject(page, parts, paragraphId, zIndex);
+  if (!lines.size) return { object, mutation: { type: "add-object", object } };
+  const merged = withRuns(object, joinRuns(lineRuns(groupTextLines(parts), lines)).map(({ bounds: _bounds, ...run }) => run));
+  return { object: merged, mutation: { type: "batch", mutations: [{ type: "remove-objects", ids: [...lines.values()].map((item) => item.id) }, { type: "add-object", object: merged }] } };
+}
+
 /** One mutation for any number of matches, so a "replace all" is undone in a single step. */
 export function replaceMatches(document: PdfEditorDocument, matches: TextMatch[], replacement: string): EditorMutation {
   const groups = new Map<string, TextMatch[]>();
   for (const match of matches) {
-    const key = `${match.pageId}:${match.paragraphId}`;
+    const key = `${match.pageId}:${match.objectId ?? match.paragraphId}`;
     groups.set(key, [...(groups.get(key) || []), match]);
   }
-  let zIndex = document.objects.length;
+  let zIndex = document.objects.reduce((highest, item) => Math.max(highest, item.z_index), 0);
   const mutations: EditorMutation[] = [];
   for (const group of groups.values()) {
     const { pageId, paragraphId, objectId } = group[0];
     const page = document.pages.find((item) => item.id === pageId);
     if (!page) continue;
-    const existing = document.objects.find((item) => item.id === objectId);
-    const parts = (page.text_blocks || []).filter((block, index) => paragraphIdOf(block, index) === paragraphId);
-    const object = existing || paragraphObject(page, parts, paragraphId, ++zIndex);
-    const original = String(object.payload.text || "");
-    const stored = object.payload.runs as TextRun[] | undefined;
-    let runs = stored && stored.map((run) => run.text).join("") === original ? stored : [{ text: original, size: object.style.font_size, font: object.style.font_name }];
-    for (const match of [...group].sort((left, right) => right.start - left.start)) runs = replaceInRuns(runs, match.start, match.end, replacement);
-    const payload = { ...object.payload, runs, text: runs.map((run) => run.text).join("") };
-    mutations.push(existing ? { type: "update-object", id: existing.id, changes: { payload } } : { type: "add-object", object: { ...object, payload } });
+    const replaceIn = <Run extends TextRun>(runs: Run[]) => [...group].sort((left, right) => right.start - left.start).reduce((current, match) => replaceInRuns(current, match.start, match.end, replacement), runs);
+    if (paragraphId === undefined) {
+      const item = document.objects.find((candidate) => candidate.id === objectId);
+      if (item) mutations.push({ type: "update-object", id: item.id, changes: { payload: { ...item.payload, text: replaceIn([{ text: String(item.payload.text || "") }]).map((run) => run.text).join("") } } });
+      continue;
+    }
+    const { whole, lines: edits } = paragraphEdits(document.objects, pageId, paragraphId);
+    if (whole && isTextEdited(whole)) {
+      mutations.push(saveObject(withRuns(whole, replaceIn(storedRuns(whole))), whole));
+      continue;
+    }
+    // A paragraph that was only selected does not prevent editing a single line.
+    if (whole) mutations.push({ type: "remove-objects", ids: [whole.id] });
+    const parts = paragraphsOf(page).get(paragraphId) || [];
+    const lines = groupTextLines(parts);
+    const before = lineRuns(lines, edits);
+    const after = replaceIn(before);
+    const ofLine = (runs: LineRun[], line: number) => joinRuns(runs.filter((run) => run.line === line && !run.separator));
+    const textOf = (runs: TextRun[]) => runs.map((run) => run.text).join("");
+    const separators = (runs: LineRun[]) => runs.filter((run) => run.separator).map((run) => `${run.line}${run.text}`).join("|");
+    const changed = lines.map((_, line) => line).filter((line) => textOf(ofLine(before, line)) !== textOf(ofLine(after, line)));
+    if (lines.length > 1 && separators(before) === separators(after) && changed.every((line) => lineFits(page, parts, lines[line], ofLine(after, line)))) {
+      for (const line of changed) {
+        const existing = edits.get(line);
+        const object = existing || paragraphObject(page, lines[line], paragraphId, ++zIndex);
+        mutations.push(saveObject(withRuns({ ...object, payload: { ...object.payload, line } }, ofLine(after, line)), existing));
+      }
+    } else {
+      if (edits.size) mutations.push({ type: "remove-objects", ids: [...edits.values()].map((item) => item.id) });
+      mutations.push(saveObject(withRuns(paragraphObject(page, parts, paragraphId, ++zIndex), joinRuns(after))));
+    }
   }
   return { type: "batch", mutations };
 }

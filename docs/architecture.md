@@ -58,4 +58,8 @@ Interfaz Tauri -> BridgeServer -> JobManager FIFO
 
 La cola guarda trabajos, progreso e historial en SQLite dentro de la caché local de la aplicación. La base se comparte entre el puente de Tauri y los procesos MCP, serializa la ejecución a un trabajo activo y marca las tareas pendientes o activas como interrumpidas al cerrar el motor. Los procesos comprueban las carpetas autorizadas de nuevo justo antes de leer las entradas.
 
+Los parámetros secretos (`SECRET_PARAMETERS`, hoy `password`) se separan antes de escribir el trabajo. `JobManager` los conserva en memoria y marca el trabajo con su proceso, de modo que ningún otro lo reclama. Si ese proceso termina, el trabajo queda interrumpido.
+
+`batch_mode="compare"` identifica las operaciones que contrastan dos archivos en orden.
+
 El transporte HTTP enlaza únicamente con `127.0.0.1` y valida `Host` y `Origin`. STDIO inicia un proceso separado con el SDK oficial de Python. Configuración, estado del servicio, carpetas autorizadas y cola se exponen en **Configuración → MCP**. La guía de transporte y uso está en [docs/mcp.md](mcp.md).

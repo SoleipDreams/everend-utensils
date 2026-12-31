@@ -78,7 +78,7 @@ class PDFProcessor:
             raise ValueError("El archivo está dañado o no es un PDF válido.") from exc
         if document.needs_pass:
             document.close()
-            raise PermissionError("El PDF está protegido con contraseña. Ábrelo en el editor y exporta una copia sin protección.")
+            raise PermissionError("El PDF está protegido con contraseña. Usa antes «Quitar contraseña» para crear una copia sin ella.")
         return document
 
     @staticmethod

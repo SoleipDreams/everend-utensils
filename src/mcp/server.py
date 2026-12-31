@@ -134,6 +134,14 @@ def _parameter_property(operation_id: str, name: str) -> dict[str, Any]:
         return {"type": "string", "minLength": 1, "description": "Texto que se añadirá en diagonal a cada página."}
     if name in {"width", "height"}:
         return {"type": "integer", "minimum": 1, "description": "Dimensión de salida en píxeles."}
+    if name == "ocr_language":
+        return {"type": "string", "enum": ["auto", "es", "en", "fr", "de", "pt", "it", "zh", "ja", "ko", "ru"], "default": "auto", "description": "Idioma del documento. auto usa el del sistema."}
+    if name == "all_pages":
+        return {"type": "boolean", "default": False, "description": "true rehace la capa de texto de todas las páginas; úsalo solo si el texto reconocido antes es incorrecto o si hay imágenes con texto en páginas normales."}
+    if name == "password":
+        return {"type": "string", "minLength": 1, "description": "Contraseña que indicó el usuario. No la inventes ni la repitas en tus respuestas. No se guarda en el historial."}
+    if name in {"allow_print", "allow_copy", "allow_modify"}:
+        return {"type": "boolean", "default": name == "allow_print", "description": {"allow_print": "Permite imprimir.", "allow_copy": "Permite copiar texto e imágenes.", "allow_modify": "Permite modificar, comentar y rellenar."}[name]}
     if name == "edits":
         return edits_schema()
     if name == "page_ranges":
@@ -179,6 +187,8 @@ def _required_parameters(operation_id: str) -> set[str]:
         "compress_pdf": {"compression"},
         "extract_images": {"group_by_file", "skip_duplicates", "min_size"},
         "pdf_to_images": {"dpi", "group_by_file"},
+        "ocr_pdf": {"ocr_language", "all_pages"},
+        "protect_pdf": {"allow_print", "allow_copy", "allow_modify"},
         "enhance_image": {"scale", "tile_size"},
         "audio_to_text": {"language"},
     }
@@ -225,6 +235,7 @@ def operation_tool(operation_id: str) -> dict[str, Any]:
     }
     batch_hint = {
         "each": " Admite varios archivos: procesa cada uno por separado y un fallo no detiene a los demás.",
+        "compare": " Requiere exactamente dos archivos, en el orden anterior y posterior. El resultado resume cada diferencia.",
         "combine": " Todos los archivos se unen en un único resultado, en el orden recibido.",
     }.get(definition.batch_mode, "")
     return {
@@ -292,6 +303,8 @@ def _job_summary(job: dict[str, Any]) -> dict[str, Any]:
     ]
     if notes:
         summary["details"] = notes
+    if job["operation_id"] == "compare_pdfs" and "identical" in metadata:
+        summary["comparison"] = {key: value for key, value in metadata.items() if key not in {"operation_id", "label"}}
     if job.get("error"):
         summary["error"] = job["error"]
     if job["status"] not in FINAL_STATES:

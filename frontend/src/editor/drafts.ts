@@ -15,7 +15,7 @@ export function refreshDraftInspection(saved: PdfEditorDocument, fresh: PdfEdito
     pages: saved.pages.map((page) => {
       if (page.kind !== "source" || page.source_index === undefined || (page.source_path && page.source_path !== sourcePath)) return page;
       const source = fresh.pages.find((candidate) => candidate.source_index === page.source_index);
-      return source ? { ...page, text_blocks: source.text_blocks, image_blocks: source.image_blocks } : page;
+      return source ? { ...page, text_blocks: source.text_blocks, image_blocks: source.image_blocks, annotations: source.annotations } : page;
     }),
   };
 }

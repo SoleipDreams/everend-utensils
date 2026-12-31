@@ -12,7 +12,7 @@ Suite Open Source de utilidades locales para documentos PDF, imágenes y audio. 
 
 ## Qué incluye
 
-- **PDF:** fusionar, dividir, comprimir, extraer texto e imágenes, marcas de agua y conversiones a Word o imágenes.
+- **PDF:** fusionar, dividir, comprimir, extraer texto e imágenes, marcas de agua, reconocimiento de texto (OCR), comparación de versiones, contraseñas y conversiones a Word, Excel o imágenes.
 - **Editor PDF:** previsualización local, edición no destructiva, texto, imágenes, anotaciones, formularios, páginas y firma digital PAdES con P12/PFX.
 - **Imágenes:** redimensionar, mejorar con IA mediante Real-ESRGAN, comprimir, recortar, convertir formatos y crear PDF desde varias imágenes.
 - **Audio:** transcribir MP3, WAV, OPUS, OGG, M4A, AAC o FLAC con Whisper local (opcional).

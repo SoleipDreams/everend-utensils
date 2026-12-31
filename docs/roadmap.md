@@ -46,26 +46,24 @@ Antes de separar estas funciones, definir un registro local común de trabajo co
 
 ### PDF
 
-Hecho: organizador de páginas, rangos al dividir, censura permanente, búsqueda y reemplazo, edición de imágenes y opciones de documento.
+Hecho: organizador de páginas, rangos al dividir, censura permanente, búsqueda y reemplazo, edición de imágenes, opciones de documento, OCR, contraseñas y permisos, marcadores, anotaciones existentes, vista continua, comparación de versiones y tablas a Excel.
 
 Pendiente, por orden sugerido:
 
-1. OCR para hacer buscables y editables los documentos escaneados.
-2. Proteger con contraseña y permisos desde el editor.
-3. Marcadores: crear, renombrar y ordenar.
-4. Modificar las anotaciones que ya existen en el PDF.
-5. Vista continua de páginas y varios documentos en pestañas.
-6. Comparar dos versiones de un documento.
-7. Exportación de tablas de PDF a Excel.
-8. Edición de vectores.
+1. Varios documentos en pestañas.
+2. Edición de vectores.
+3. Reconocer texto sin salir del editor visual. Ahora crea un PDF nuevo que se abre después.
+4. Negrita, cursiva y color en una parte de un párrafo original.
 
 Límites conocidos del editor:
 
-- Reemplazar texto vuelve a distribuir las líneas del párrafo. En MCP y en la CLI solo se reescribe la línea afectada cuando el texto cabe; falta llevarlo al editor visual.
-- La búsqueda no incluye los textos añadidos en la sesión.
+- El texto que se edita sobre una página escaneada usa una fuente parecida, porque la original no se puede recuperar.
+- El OCR depende de la calidad del escaneado. En Windows usa los idiomas instalados en el sistema.
 - Las imágenes incrustadas directamente en la página se pueden reemplazar o borrar, pero no mover.
-- La negrita o la cursiva no se aplica a una parte de un párrafo original.
 - La censura no reconoce texto dentro de imágenes: hay que marcar el área.
+- Eliminar una anotación elimina también sus respuestas.
+- Cifrar un PDF o cambiar sus marcadores invalida las firmas digitales anteriores.
+- Un PDF que se abre con contraseña se exporta sin ella si no se elige una nueva; el editor lo avisa.
 
 ### Imágenes
 
@@ -100,7 +98,8 @@ Límites conocidos del editor:
 
 - Añadir rotación, filtros y metadatos de imagen al registro visible en la GUI.
 - Completar cobertura de pruebas para errores, cancelación y nombres de salida.
-- Traducir los textos nuevos de lotes y del editor a los ocho idiomas que aún los muestran en inglés.
+- Traducir la descarga desde enlaces y las herramientas recientes, que solo están en español e inglés.
+- Revisar con hablantes nativos las traducciones de lotes, herramientas PDF y editor.
 - Diseñar un sistema de plugins para que nuevas herramientas no requieran editar un único registro central.
 - Preparar publicaciones firmadas para Windows y builds reproducibles para macOS y Linux.
 

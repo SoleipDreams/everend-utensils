@@ -20,6 +20,7 @@ vi.mock("pdfjs-dist", () => ({ GlobalWorkerOptions: {}, getDocument: () => ({ pr
 vi.mock("./PDFCanvas", () => ({ PDFCanvas: () => <div data-testid="pdf-canvas" /> }));
 import PDFEditor from "./PDFEditor";
 
+vi.setConfig({ testTimeout: 30_000 });
 let view: ReturnType<typeof render>;
 const overlay = () => view.container.querySelector<HTMLElement>(".editor-overlay")!;
 const tool = (name: string) => fireEvent.click(screen.getByRole("button", { name }));

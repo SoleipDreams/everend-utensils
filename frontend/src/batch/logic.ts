@@ -1,6 +1,6 @@
 import type { BatchItem, FileEntry, Tool } from "../types";
 
-export type BatchMode = "each" | "combine" | "single";
+export type BatchMode = "each" | "combine" | "compare" | "single";
 export type FileKind = "pdf" | "image" | "audio" | "video" | "other";
 
 export function baseName(path: string): string {

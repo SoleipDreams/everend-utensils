@@ -10,6 +10,7 @@ import io
 import math
 import os
 import re
+import secrets
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -24,6 +25,10 @@ if TYPE_CHECKING:
 
 
 ProgressCallback = Callable[[int], None]
+
+# Annotations whose colour can be rewritten without losing their appearance.
+COLORABLE_ANNOTATIONS = {"Highlight", "Underline", "StrikeOut", "Squiggly", "Text", "FreeText", "Square", "Circle", "Line", "Polygon", "PolyLine", "Ink"}
+LISTED_ANNOTATIONS = COLORABLE_ANNOTATIONS | {"Stamp", "Caret", "FileAttachment"}
 
 
 def _hex_color(value: Any, fallback: tuple[float, float, float] = (0, 0, 0)) -> tuple[float, float, float]:
@@ -97,6 +102,8 @@ def _is_unchanged_edit(item: dict[str, Any]) -> bool:
     item_type = item.get("type")
     if item_type == "edit_image":
         return payload.get("action", "move") == "move" and _same_rect(_rect(item), _rect({"bounds": payload["original_bounds"]}))
+    if item_type == "edit_annotation":
+        return payload.get("action", "update") == "update" and "text" not in payload and "color" not in payload
     if item_type not in {"edit_text", "replace_text"} or "original_text" not in payload:
         return False
     if payload.get("text") != payload.get("original_text"):
@@ -114,6 +121,10 @@ def _fallback_font_path(bold: bool = False, italic: bool = False) -> Path | None
     linux_font = "DejaVuSans-BoldOblique.ttf" if bold and italic else "DejaVuSans-Bold.ttf" if bold else "DejaVuSans-Oblique.ttf" if italic else "DejaVuSans.ttf"
     candidates = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / windows_font, Path("/usr/share/fonts/truetype/dejavu") / linux_font]
     return next((path for path in candidates if path.is_file()), None)
+
+
+def _lacks_glyphs(font: fitz.Font, text: str) -> bool:
+    return any(not character.isspace() and not font.has_glyph(ord(character)) for character in text)
 
 
 def _standard_font(name: str) -> fitz.Font | None:
@@ -141,6 +152,116 @@ def _open_pdf(path: Path, password: str = "") -> fitz.Document:
         document.close()
         raise ValueError("El archivo seleccionado no es un PDF valido.")
     return document
+
+
+def _encryption_options(export_options: dict[str, Any]) -> dict[str, Any] | None:
+    """Translate the manifest's protection settings into PyMuPDF save options. Messages never include a password."""
+    settings = export_options.get("encryption")
+    if not settings:
+        return None
+    user_password = str(settings.get("user_password") or "")
+    if not user_password:
+        raise ValueError("Escribe la contraseña para abrir el PDF protegido.")
+    owner_password = str(settings.get("owner_password") or "") or secrets.token_urlsafe(24)
+    if owner_password == user_password:
+        raise ValueError("La contraseña de propietario debe ser distinta de la contraseña para abrir.")
+    if any(len(value.encode("utf-8")) > 127 for value in (user_password, owner_password)):
+        raise ValueError("La contraseña es demasiado larga. El máximo es de 127 bytes.")
+    if export_options.get("post_actions"):
+        raise ValueError("Los archivos adicionales no se pueden generar a partir de un PDF con contraseña. Desactívalos o quita la contraseña.")
+    permissions = fitz.PDF_PERM_ACCESSIBILITY
+    if settings.get("allow_print", True):
+        permissions |= fitz.PDF_PERM_PRINT | fitz.PDF_PERM_PRINT_HQ
+    if settings.get("allow_copy", True):
+        permissions |= fitz.PDF_PERM_COPY
+    if settings.get("allow_modify", True):
+        permissions |= fitz.PDF_PERM_MODIFY | fitz.PDF_PERM_ANNOTATE | fitz.PDF_PERM_FORM | fitz.PDF_PERM_ASSEMBLE
+    return {"encryption": fitz.PDF_ENCRYPT_AES_256, "user_pw": user_password, "owner_pw": owner_password, "permissions": permissions}
+
+
+def _bounds(rect: fitz.Rect) -> dict[str, float]:
+    return {"x": rect.x0, "y": rect.y0, "width": rect.width, "height": rect.height}
+
+
+def _to_hex(color: Any) -> str | None:
+    values = [float(value) for value in color or []]
+    if len(values) == 1:
+        values *= 3
+    elif len(values) == 4:
+        values = [(1 - value) * (1 - values[3]) for value in values[:3]]
+    return "#" + "".join(f"{round(min(1.0, max(0.0, value)) * 255):02x}" for value in values) if len(values) == 3 else None
+
+
+def _describe_annotation(document: fitz.Document, annot: fitz.Annot) -> dict[str, Any]:
+    kind = annot.type[1]
+    colors = annot.colors or {}
+    info = annot.info
+    entry: dict[str, Any] = {
+        "xref": annot.xref,
+        "type": kind,
+        "bounds": _bounds(annot.rect),
+        "text": str(info.get("content") or "").replace("\r\n", "\n").replace("\r", "\n"),
+        "author": info.get("title") or "",
+        "color": _to_hex(colors.get("stroke")),
+        "fill": _to_hex(colors.get("fill")),
+        "opacity": annot.opacity if 0 <= annot.opacity <= 1 else 1,
+        "stroke_width": (annot.border or {}).get("width") or 1,
+        "can_edit_color": kind in COLORABLE_ANNOTATIONS,
+    }
+    if entry["stroke_width"] < 0:
+        entry["stroke_width"] = 1
+    vertices = annot.vertices or []
+    if kind in {"Highlight", "Underline", "StrikeOut", "Squiggly"}:
+        entry["rects"] = [_bounds(fitz.Quad(vertices[index:index + 4]).rect) for index in range(0, len(vertices) - 3, 4)]
+    elif kind == "Ink":
+        entry["strokes"] = [[[float(x), float(y)] for x, y in stroke] for stroke in vertices]
+    elif kind in {"Line", "PolyLine", "Polygon"}:
+        entry["strokes"] = [[[float(x), float(y)] for x, y in vertices]]
+    elif kind == "FreeText":
+        # The stroke entry of a text box is its background; the text colour lives in the default appearance.
+        appearance = document.xref_get_key(annot.xref, "DA")[1]
+        numbers = r"((?:[\d.]+\s+){%s})%s\b"
+        color = next((found for count, name in ((3, "rg"), (1, "g"), (4, "k")) if (found := re.search(numbers % (count, name), appearance))), None)
+        size = re.search(r"([\d.]+)\s+Tf\b", appearance)
+        entry["fill"] = entry["color"]
+        entry["color"] = _to_hex(color[1].split()) if color else "#000000"
+        entry["font_size"] = float(size[1]) if size and float(size[1]) else 12
+    return entry
+
+
+def _detach_replies(document: fitz.Document, page_index: int) -> list[tuple[int, int]]:
+    """Unlink the replies of a page, which insert_pdf would otherwise drop. Returns (reply, parent) positions."""
+    page = document[page_index]
+    xrefs = [annot.xref for annot in page.annots() or []]
+    replies: list[tuple[int, int]] = []
+    for position, xref in enumerate(xrefs):
+        kind, value = document.xref_get_key(xref, "IRT")
+        if kind == "xref":
+            parent = int(value.split()[0])
+            if parent in xrefs:
+                replies.append((position, xrefs.index(parent)))
+                document.xref_set_key(xref, "IRT", "null")
+    return replies
+
+
+def _scanned_text_areas(page: fitz.Page, areas: list[fitz.Rect]) -> list[fitz.Rect]:
+    """Areas whose text is only the invisible layer that OCR adds over a scanned image."""
+    if not areas or not page.get_images():
+        return []
+    spans = [(fitz.Rect(span["bbox"]), span["type"] == 3) for span in page.get_texttrace()]
+    result = []
+    for area in areas:
+        inside = [hidden for box, hidden in spans if (box.tl + box.br) / 2 in area]
+        if inside and all(inside):
+            result.append(area)
+    return result
+
+
+def _paper_color(page: fitz.Page, area: fitz.Rect) -> tuple[float, float, float]:
+    """The most frequent colour around some text, which is that of its background."""
+    clip = ((area + (-2, -2, 2, 2)) * page.rotation_matrix) & page.rect
+    _, color = page.get_pixmap(clip=clip, dpi=100, alpha=False, colorspace=fitz.csRGB).color_topusage()
+    return tuple(value / 255 for value in color[:3])
 
 
 class PDFEditorProcessor:
@@ -342,6 +463,9 @@ class PDFEditorProcessor:
                         previous_line_bbox = line_bbox
                         previous_font_size = line_font_size
 
+                # Annotations are few in most documents, so they travel with their page.
+                annotations = [_describe_annotation(document, annot) for annot in page.annots() or [] if annot.type[1] in LISTED_ANNOTATIONS]
+
                 page_forms = list(page.widgets() or [])
                 for widget in page_forms:
                     item = {
@@ -382,6 +506,7 @@ class PDFEditorProcessor:
                         "rotation": page.rotation,
                         "text_blocks": text_blocks,
                         "image_blocks": image_blocks,
+                        "annotations": annotations,
                     }
                 )
 
@@ -459,6 +584,7 @@ class PDFEditorProcessor:
         output_path = output_path.resolve()
         if output_path == input_path.resolve():
             raise ValueError("El editor no sobrescribe el PDF original. Usa Guardar como.")
+        encryption = _encryption_options(manifest.get("export_options") or {})
         output_path.parent.mkdir(parents=True, exist_ok=True)
         token.raise_if_cancelled()
         self._report(progress_callback, 5)
@@ -500,6 +626,7 @@ class PDFEditorProcessor:
                 ]
 
             source_to_result: dict[int, int] = {}
+            replies: dict[tuple[Path, int], list[tuple[int, int]]] = {}
             for target_index, page_spec in enumerate(page_specs):
                 token.raise_if_cancelled()
                 kind = str(page_spec.get("kind", "source"))
@@ -523,6 +650,9 @@ class PDFEditorProcessor:
                     source_index = int(page_spec.get("source_index", 0))
                     if source_index < 0 or source_index >= source_document.page_count:
                         raise ValueError(f"La pagina de origen {source_index + 1} no existe.")
+                    reply_key = (source_path, source_index)
+                    if reply_key not in replies:
+                        replies[reply_key] = _detach_replies(source_document, source_index)
                     result_document.insert_pdf(
                         source_document,
                         from_page=source_index,
@@ -532,6 +662,10 @@ class PDFEditorProcessor:
                         widgets=True,
                         join_duplicates=True,
                     )
+                    if replies[reply_key]:
+                        copied = [annot.xref for annot in result_document[target_index].annots() or []]
+                        for reply, parent in replies[reply_key]:
+                            result_document.xref_set_key(copied[reply], "IRT", f"{copied[parent]} 0 R")
                     if source_path == input_path.resolve() and source_index not in source_to_result:
                         source_to_result[source_index] = target_index
 
@@ -540,7 +674,11 @@ class PDFEditorProcessor:
                     page.set_rotation(int(page_spec["rotation"]) % 360)
                 self._report(progress_callback, 5 + int(20 * (target_index + 1) / max(1, len(page_specs))))
 
-            self._restore_table_of_contents(main_document, result_document, source_to_result)
+            bookmarks = (manifest.get("document_operations") or {}).get("bookmarks")
+            if bookmarks is None:
+                self._restore_table_of_contents(main_document, result_document, source_to_result)
+            else:
+                self._write_bookmarks(result_document, bookmarks, [str(spec.get("id")) for spec in page_specs])
             objects = sorted(manifest.get("objects") or [], key=lambda item: int(item.get("z_index", 0)))
             page_index_by_id = {str(spec.get("id")): index for index, spec in enumerate(page_specs)}
             objects_by_page: dict[int, list[dict[str, Any]]] = {}
@@ -555,16 +693,32 @@ class PDFEditorProcessor:
                 page = result_document[page_index]
                 changed = [item for item in page_objects if not _is_unchanged_edit(item)]
                 source_path = Path(str(page_specs[page_index].get("source_path") or input_path)).resolve()
+                annotation_edits = [item for item in changed if item.get("type") == "edit_annotation"]
+                if annotation_edits:
+                    # Before anything else is added, so that positions match those of the source page.
+                    self._edit_annotations(page, annotation_edits, sources.get(source_path), int(page_specs[page_index].get("source_index", 0)))
+                    changed = [item for item in changed if item.get("type") != "edit_annotation"]
                 allow_fallback = bool((manifest.get("export_options") or {}).get("allow_font_fallback"))
 
                 # Images first: locating them relies on the page's original content stream.
                 moved_images = self._remove_edited_images(page, [item for item in changed if item.get("type") == "edit_image"])
                 text_edits = [item for item in changed if item.get("type") in {"edit_text", "replace_text"}]
-                for item in text_edits:
-                    for bounds in (item.get("payload") or {}).get("original_bounds") or [item.get("bounds")]:
-                        page.add_redact_annot(_page_rect(page, {"bounds": bounds}), fill=None, cross_out=False)
-                if text_edits:
+                edited_areas = [_page_rect(page, {"bounds": bounds}) for item in text_edits for bounds in (item.get("payload") or {}).get("original_bounds") or [item.get("bounds")]]
+                scanned_areas = _scanned_text_areas(page, edited_areas)
+                # The font of a scan cannot be recovered, so its text always uses a similar one.
+                allow_fallback = allow_fallback or bool(scanned_areas)
+                papers = [_paper_color(page, rect) for rect in scanned_areas]
+                for rect in edited_areas:
+                    page.add_redact_annot(rect, fill=None, cross_out=False)
+                if edited_areas:
                     page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+                if scanned_areas:
+                    # What is read there belongs to the scan, so its pixels have to go as well.
+                    # Accents may rise above the recognized box, hence the margin.
+                    for rect, paper in zip(scanned_areas, papers):
+                        margin = min(rect.width, rect.height)
+                        page.add_redact_annot(rect + (-margin * 0.05, -margin * 0.12, margin * 0.05, margin * 0.05), fill=paper, cross_out=False)
+                    page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS, graphics=fitz.PDF_REDACT_LINE_ART_NONE, text=fitz.PDF_REDACT_TEXT_NONE)
 
                 # Edited originals are written back before any redaction runs. Otherwise a redaction
                 # drawn over an edited paragraph would leave the rewritten text readable below it.
@@ -611,27 +765,35 @@ class PDFEditorProcessor:
             if any(item.get("type") in {"redaction", "edit_image", "edit_text", "replace_text"} for item in objects):
                 # Removed text and images survive as orphan objects unless they are collected.
                 save_options["garbage"] = 4
+            signing = bool(signature and signature.get("enabled"))
+            # Signing needs a file encrypted by pyHanko, so until then the copy stays in memory.
+            unprotected = io.BytesIO() if encryption and signing else None
             result_document.save(
-                str(temporary_path),
+                unprotected or str(temporary_path),
                 # PyMuPDF's content-stream cleaner can discard the visual
                 # appearance of content inserted after a redaction. Garbage
                 # collection and deflate are applied only when compression is
                 # selected in the export dialog.
                 **save_options,
+                **(encryption if encryption and not signing else {}),
             )
             result_document.close()
             result_document = None
             self._report(progress_callback, 80)
 
+            if unprotected is not None and encryption:
+                self._encrypt_for_signing(unprotected, temporary_path, encryption)
             final_candidate = temporary_path
             signature_result: dict[str, Any] | None = None
-            if signature and signature.get("enabled"):
+            if signature and signing:
                 token.raise_if_cancelled()
-                signature_result = self._sign_pdf(temporary_path, signed_path, signature)
+                signature_result = self._sign_pdf(temporary_path, signed_path, signature, encryption["owner_pw"] if encryption else "")
                 final_candidate = signed_path
                 self._report(progress_callback, 95)
 
             with fitz.open(str(final_candidate)) as check:
+                if encryption and (not check.needs_pass or not check.authenticate(encryption["user_pw"])):
+                    raise RuntimeError("La validación final no pudo comprobar la contraseña del PDF.")
                 if check.page_count != len(page_specs):
                     raise RuntimeError("La validacion final detecto un numero de paginas inesperado.")
             os.replace(final_candidate, output_path)
@@ -641,6 +803,7 @@ class PDFEditorProcessor:
                 "page_count": len(page_specs),
                 "signed": bool(signature_result),
                 "signature": signature_result,
+                "encrypted": bool(encryption),
             }
         finally:
             if result_document is not None:
@@ -859,8 +1022,12 @@ class PDFEditorProcessor:
             if not font_file and any(ord(character) > 255 for character in text):
                 # The base PDF fonts only cover Latin-1.
                 fallback = _fallback_font_path("bo" in font_name or font_name.endswith("bi"), font_name.endswith(("it", "bi")))
-                if fallback:
+                if fallback and not _lacks_glyphs(fitz.Font(fontfile=str(fallback)), text):
                     font_name, font_file = f"everend-{fallback.stem}", str(fallback)
+                else:
+                    # The font bundled with PyMuPDF covers Chinese, Japanese and Korean.
+                    font_name = "everend-universal"
+                    page.insert_font(fontname=font_name, fontbuffer=fitz.Font("cjk").buffer)
 
             def write(box: fitz.Rect, size: float) -> float:
                 return page.insert_textbox(
@@ -1050,6 +1217,13 @@ class PDFEditorProcessor:
                     archive.add((data, filename))
                     rules.append(f"@font-face {{ font-family: {family_name}; src: url({filename}); }}")
                     faces[fallback_key] = (family_name, fallback_font)
+                if _lacks_glyphs(faces[fallback_key][1], text):
+                    fallback_key = 0
+                    if fallback_key not in faces:
+                        universal = fitz.Font("cjk")
+                        archive.add((universal.buffer, "pdfuniversal.ttf"))
+                        rules.append("@font-face { font-family: pdfuniversal; src: url(pdfuniversal.ttf); }")
+                        faces[fallback_key] = ("pdfuniversal", universal)
                 family, font = faces[fallback_key]
                 unsupported = sorted({ch for ch in text if not ch.isspace() and not font.has_glyph(ord(ch))})
                 if unsupported:
@@ -1063,6 +1237,9 @@ class PDFEditorProcessor:
         css = "\n".join(rules) + f"\nbody, div {{ margin: 0; padding: 0; line-height: {line_height}; text-align: {alignment}; }}"
         markup = "<div>" + "".join(content) + "</div>"
         if first_baseline is not None:
+            # The box clips its content, and accented capitals rise above the first line.
+            headroom = max((float(run.get("size") or 11) for run in runs), default=11.0)
+            css += f"\nbody {{ padding-top: {headroom:.2f}pt; }}"
             # The baseline depends on the metrics of each font, so it is measured on a scratch
             # page and the box is moved by the difference.
             with fitz.open() as scratch:
@@ -1127,14 +1304,74 @@ class PDFEditorProcessor:
         page.add_widget(widget)
 
     @staticmethod
+    def _edit_annotations(page: fitz.Page, items: list[dict[str, Any]], source: fitz.Document | None, source_index: int) -> None:
+        """Change or delete annotations that the source page already had. The rest are not touched."""
+        document = page.parent
+        originals = [annot.xref for annot in source[source_index].annots() or []] if source is not None else []
+        copies = [annot.xref for annot in page.annots() or []]
+        targets: list[tuple[dict[str, Any], int]] = []
+        for item in items:
+            payload = item.get("payload") or {}
+            xref = int(payload.get("xref") or 0)
+            if xref not in originals or len(copies) != len(originals):
+                raise ValueError(f"No se encontró en la página {page.number + 1} la anotación que se quiere modificar.")
+            targets.append((payload, copies[originals.index(xref)]))
+        for payload, xref in targets:
+            action = str(payload.get("action", "update"))
+            if action not in {"update", "delete"}:
+                raise ValueError(f"Acción de anotación no compatible: {action}")
+            if xref not in [annot.xref for annot in page.annots() or []]:
+                continue  # A reply goes away with the annotation it answers.
+            annot = page.load_annot(xref)
+            if action == "delete":
+                page.delete_annot(annot)
+                continue
+            kind = annot.type[1]
+            color = _hex_color(payload.get("color")) if "color" in payload else None
+            if color is not None and kind not in COLORABLE_ANNOTATIONS:
+                raise ValueError(f"No se puede cambiar el color de una anotación de tipo {kind}.")
+            if "text" in payload:
+                annot.set_info(content=str(payload["text"] or ""))
+                # The formatted copy of the text would otherwise keep showing the old one.
+                document.xref_set_key(xref, "RC", "null")
+            if kind == "FreeText":
+                if color is not None:
+                    document.xref_set_key(xref, "DS", "null")
+                annot.update(text_color=color)
+            elif color is not None:
+                annot.set_colors(stroke=color)
+                annot.update()
+
+    @staticmethod
+    def _set_outline(target: fitz.Document, entries: list[list[Any]]) -> None:
+        """Write the outline. A level may only be one deeper than the previous one, also after removing pages."""
+        previous = 0
+        for entry in entries:
+            entry[0] = previous = max(1, min(int(entry[0]), previous + 1))
+        if entries:
+            target.set_toc(entries)
+
+    @staticmethod
     def _restore_table_of_contents(source: fitz.Document, target: fitz.Document, mapping: dict[int, int]) -> None:
         mapped: list[list[Any]] = []
         for level, title, source_page in source.get_toc(simple=True):
             source_index = int(source_page) - 1
-            if source_index in mapping:
+            if source_page < 1:
+                mapped.append([level, title, -1])  # A heading that only groups others.
+            elif source_index in mapping:
                 mapped.append([level, title, mapping[source_index] + 1])
-        if mapped:
-            target.set_toc(mapped)
+        PDFEditorProcessor._set_outline(target, mapped)
+
+    @staticmethod
+    def _write_bookmarks(target: fitz.Document, bookmarks: list[dict[str, Any]], page_ids: list[str]) -> None:
+        entries: list[list[Any]] = []
+        for bookmark in bookmarks:
+            title = str(bookmark.get("title") or "").strip()
+            page_id = bookmark.get("page_id")
+            if not title or (page_id and str(page_id) not in page_ids):
+                continue
+            entries.append([int(bookmark.get("level") or 1), title, page_ids.index(str(page_id)) + 1 if page_id else -1])
+        PDFEditorProcessor._set_outline(target, entries)
 
     @staticmethod
     def _apply_document_operations(document: fitz.Document, operations: dict[str, Any]) -> None:
@@ -1175,6 +1412,9 @@ class PDFEditorProcessor:
     @staticmethod
     def _can_sign_incrementally(document: fitz.Document, input_path: Path, manifest: dict[str, Any]) -> bool:
         """Return true when signing is the only operation that changes the PDF."""
+        # A protected source is exported without its password, or with a new one, so it is always rewritten.
+        if (document.metadata or {}).get("encryption") or (manifest.get("export_options") or {}).get("encryption"):
+            return False
         pages = list(manifest.get("pages") or [])
         if pages and len(pages) != document.page_count:
             return False
@@ -1193,6 +1433,8 @@ class PDFEditorProcessor:
         for page in document:
             widgets.update({widget.field_name or "": widget for widget in (page.widgets() or [])})
         for item in manifest.get("objects") or []:
+            if _is_unchanged_edit(item):
+                continue
             payload = item.get("payload") or {}
             if item.get("type") != "form_field" or not payload.get("existing"):
                 return False
@@ -1209,7 +1451,7 @@ class PDFEditorProcessor:
                 return False
 
         operations = manifest.get("document_operations") or {}
-        if any(operations.get(key) for key in ("watermark", "header", "footer", "page_numbers")):
+        if any(operations.get(key) for key in ("watermark", "header", "footer", "page_numbers")) or operations.get("bookmarks") is not None:
             return False
         requested_metadata = operations.get("metadata")
         if isinstance(requested_metadata, dict):
@@ -1220,7 +1462,23 @@ class PDFEditorProcessor:
         return not options.get("flatten_forms") and not options.get("flatten_annotations")
 
     @staticmethod
-    def _sign_pdf(input_path: Path, output_path: Path, signature: dict[str, Any]) -> dict[str, Any]:
+    def _encrypt_for_signing(source: io.BytesIO, output_path: Path, encryption: dict[str, Any]) -> None:
+        """PyMuPDF stores the encryption settings in a way that pyHanko cannot extend with a signature."""
+        try:
+            from pyhanko.pdf_utils.crypt.permissions import StandardPermissions
+            from pyhanko.pdf_utils.reader import PdfFileReader
+            from pyhanko.pdf_utils.writer import copy_into_new_writer
+        except ImportError as exc:  # pragma: no cover - dependency check
+            raise RuntimeError("La firma digital requiere pyHanko, incluido en la instalacion completa.") from exc
+        writer = copy_into_new_writer(PdfFileReader(source))
+        # Both libraries use the permission bits of the PDF standard.
+        permissions = StandardPermissions(encryption["permissions"]) | StandardPermissions.TOLERATE_MISSING_PDF_MAC
+        writer.encrypt(encryption["owner_pw"], encryption["user_pw"], perms=permissions, pdf_mac=False)
+        with output_path.open("wb") as target:
+            writer.write(target)
+
+    @staticmethod
+    def _sign_pdf(input_path: Path, output_path: Path, signature: dict[str, Any], document_password: str = "") -> dict[str, Any]:
         try:
             from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
             from pyhanko.sign import fields, signers, timestamps
@@ -1249,6 +1507,8 @@ class PDFEditorProcessor:
 
         with input_path.open("rb") as source:
             writer = IncrementalPdfFileWriter(source)
+            if document_password:
+                writer.encrypt(document_password)
             if signature.get("visible", True):
                 box = signature.get("box") or {"x": 36, "y": 36, "width": 180, "height": 54}
                 page_index = max(0, int(signature.get("page_index", 0)))
@@ -1256,6 +1516,8 @@ class PDFEditorProcessor:
                 page_index = min(page_index, max(0, page_count - 1))
                 rect = _rect(box)
                 with fitz.open(str(input_path)) as layout_document:
+                    if document_password:
+                        layout_document.authenticate(document_password)
                     page_height = layout_document[page_index].cropbox.height
                 fields.append_signature_field(
                     writer,
@@ -1281,6 +1543,8 @@ class PDFEditorProcessor:
 
             with output_path.open("rb") as signed_file:
                 reader = PdfFileReader(signed_file)
+                if document_password:
+                    reader.decrypt(document_password)
                 if not reader.embedded_signatures:
                     raise RuntimeError("El PDF final no contiene la firma esperada.")
                 status = validate_pdf_signature(reader.embedded_signatures[-1])

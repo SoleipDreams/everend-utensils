@@ -2,6 +2,7 @@
 Gestor de archivos y carpetas de salida.
 Maneja la organización de archivos procesados con nomenclatura automática.
 """
+import re
 import os
 from pathlib import Path
 from datetime import datetime
@@ -50,6 +51,7 @@ class OutputManager:
             'text': self.base_output / "Texts",
             'video': self.base_output / "Videos",
             'audio': self.base_output / "Audio",
+            'sheet': self.base_output / "Sheets",
         }
         self.folders = folder_map if create_subfolders else {}
 
@@ -82,6 +84,8 @@ class OutputManager:
         if not extension.startswith('.'):
             extension = f'.{extension}'
         
+        # Al volver a procesar un resultado, la fecha anterior se reemplaza en lugar de acumularse.
+        clean_name = re.sub(r"^(?:\d{8}_\d{6}_)+(?=.)", "", clean_name)
         return f"{timestamp}_{clean_name}_{clean_operation}{extension}"
     
     def get_output_path(self, file_type: str, filename: str) -> Path:

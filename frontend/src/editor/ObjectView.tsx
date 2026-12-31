@@ -5,7 +5,7 @@ import { RichTextPreview, type FontSource } from "./RichTextEditor";
 import { AssetImage, PageRegion } from "./sources";
 import { mapFromOriginal, sameBounds, type Point } from "./geometry";
 import { isTextEdited, linePlacement } from "./textEdits";
-import type { PdfBounds, PdfEditorObject } from "./types";
+import type { PdfAnnotation, PdfBounds, PdfEditorObject } from "./types";
 
 export function textStyle(item: PdfEditorObject, zoom: number) {
   const fontName = item.style.font_name || "helv";
@@ -25,6 +25,42 @@ function editedLineStyle(item: PdfEditorObject, zoom: number) {
   const measured = context && !original.includes("\n") ? context.measureText(original).width : 0;
   const scale = measured && originalBounds?.length === 1 ? originalBounds[0].width / measured : 1;
   return { ...base, lineHeight: 1, transform: `scaleX(${scale})`, transformOrigin: "top left", whiteSpace: original.includes("\n") ? "pre-wrap" as const : "pre" as const };
+}
+
+/** The page keeps drawing an existing annotation until its appearance changes. */
+function isAnnotationRedrawn(item: PdfEditorObject) {
+  const { action, color, text } = item.payload;
+  return action === "delete" || color !== undefined || (text !== undefined && item.payload.annotation_type === "FreeText");
+}
+
+export function hiddenAnnotations(objects: PdfEditorObject[]) {
+  return objects.filter((item) => item.type === "edit_annotation" && isAnnotationRedrawn(item)).map((item) => item.payload.xref).join(",");
+}
+
+function AnnotationPreview({ item, bounds, zoom }: { item: PdfEditorObject; bounds: PdfBounds; zoom: number }) {
+  const original = item.payload.original as PdfAnnotation;
+  const color = String(item.payload.color ?? original.color ?? "#000000");
+  const fill = original.fill || "none";
+  const strokeWidth = original.stroke_width * zoom;
+  const width = bounds.width * zoom;
+  const height = bounds.height * zoom;
+  const drawing = { stroke: color, strokeWidth, opacity: original.opacity };
+  switch (original.type) {
+    case "Highlight": case "Underline": case "StrikeOut": case "Squiggly":
+      return <>{(original.rects || []).map((rect, index) => <i key={index} className="mark-line" style={{
+        left: (rect.x - bounds.x) * zoom, width: rect.width * zoom, background: color, opacity: original.opacity,
+        top: (rect.y - bounds.y + (original.type === "Highlight" ? 0 : original.type === "StrikeOut" ? rect.height / 2 : rect.height)) * zoom,
+        height: original.type === "Highlight" ? rect.height * zoom : Math.max(1, zoom),
+      }} />)}</>;
+    case "FreeText": return <span className="free-text-preview" style={{ color, background: original.fill || undefined, fontSize: (original.font_size || 12) * zoom }}>{String(item.payload.text ?? original.text)}</span>;
+    case "Text": return <span className="note-preview" style={{ background: color }}><MessageSquare size={Math.min(width, height) * 0.7} /></span>;
+    case "Square": return <svg className="object-svg" width={width} height={height}><rect x={strokeWidth} y={strokeWidth} width={Math.max(0, width - 2 * strokeWidth)} height={Math.max(0, height - 2 * strokeWidth)} fill={fill} {...drawing} /></svg>;
+    case "Circle": return <svg className="object-svg" width={width} height={height}><ellipse cx={width / 2} cy={height / 2} rx={Math.max(0, width / 2 - strokeWidth)} ry={Math.max(0, height / 2 - strokeWidth)} fill={fill} {...drawing} /></svg>;
+    default: return <svg className="object-svg" width={width} height={height}>{(original.strokes || []).map((stroke, index) => {
+      const points = stroke.map(([x, y]) => `${(x - bounds.x) * zoom},${(y - bounds.y) * zoom}`).join(" ");
+      return original.type === "Polygon" ? <polygon key={index} points={points} fill={fill} {...drawing} /> : <polyline key={index} points={points} fill="none" strokeLinecap="round" strokeLinejoin="round" {...drawing} />;
+    })}</svg>;
+  }
 }
 
 /** An existing image only needs drawing once it differs from the page below. */
@@ -55,6 +91,7 @@ export function ObjectView({ item, bounds, zoom, fontSource, pageDocument, pageI
       if (item.payload.action === "delete") return <span className="image-deleted"><ImageOff size={18} /></span>;
       if (item.payload.action === "replace") return <AssetImage path={String(item.payload.path || "")} contain={item.payload.keep_proportion !== false} />;
       return isImageEdited(item) ? <PageRegion document={pageDocument} pageIndex={pageIndex} bounds={item.payload.original_bounds as PdfBounds} /> : null;
+    case "edit_annotation": return isAnnotationRedrawn(item) && item.payload.action !== "delete" ? <AnnotationPreview item={item} bounds={bounds} zoom={zoom} /> : null;
     case "ink": {
       const map = mapFromOriginal(item, bounds);
       const points = ((item.payload.points as Point[] | undefined) || []).map(map.point);

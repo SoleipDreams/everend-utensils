@@ -1,4 +1,12 @@
 import type { Language } from "../i18n";
+import { german } from "./locales/de";
+import { french } from "./locales/fr";
+import { italian } from "./locales/it";
+import { japanese } from "./locales/ja";
+import { korean } from "./locales/ko";
+import { portuguese } from "./locales/pt";
+import { russian } from "./locales/ru";
+import { chinese } from "./locales/zh";
 
 const en = {
   title: "PDF Editor", back: "Back", loading: "Preparing document...", password: "This PDF is protected",
@@ -25,6 +33,66 @@ const en = {
   replaceImage: "Replace image", deleteImage: "Delete image", deleteText: "Delete this text", revert: "Revert change", imageDeleted: "The image is removed on export.",
   redactionHint: "Text, images and drawings below this box are permanently removed on export.",
   newText: "New text", noteText: "Note", stampText: "APPROVED", approved: "APPROVED", confidential: "CONFIDENTIAL", draft: "DRAFT", paid: "PAID", reviewed: "REVIEWED",
+  sidebar: "Side panel",
+  bookmarks: "Bookmarks",
+  annotations: "Annotations",
+  pageName: "Page",
+  noBookmarks: "This PDF has no bookmarks. Add one for the current page.",
+  bookmarkTitle: "Bookmark title",
+  addBookmark: "Bookmark the current page",
+  renameBookmark: "Rename bookmark",
+  deleteBookmark: "Delete bookmark",
+  moveUp: "Move up",
+  moveDown: "Move down",
+  indent: "Nest",
+  outdent: "Unnest",
+  noAnnotations: "This PDF had no annotations when it was opened.",
+  selectAnnotation: "Select annotation",
+  annotationDeleted: "Deleted on export",
+  restoreAnnotation: "Restore annotation",
+  deleteAnnotation: "Delete annotation",
+  annotationAuthor: "Author",
+  annotationComment: "Comment",
+  annotationShape: "Shape",
+  annotationInk: "Drawing",
+  annotationFreeText: "Text box",
+  annotationFile: "Attached file",
+  continuousView: "Continuous pages",
+  singleView: "One page at a time",
+  protection: "Password",
+  protectionDescription: "Encrypt the copy with AES-256.",
+  enableProtection: "Protect with a password",
+  openPassword: "Password to open",
+  repeatPassword: "Repeat the password",
+  passwordMissing: "Enter the password to open the PDF.",
+  passwordMismatch: "The passwords do not match.",
+  passwordTooLong: "The password is too long.",
+  permissions: "Allow",
+  allowPrint: "Print",
+  allowCopy: "Copy text and images",
+  allowModify: "Modify the document",
+  passwordAdvice: "Keep the password: it is not stored and cannot be recovered. PDF readers decide whether to respect the permissions.",
+  unprotectedCopy: "The original PDF is protected. This copy will have no password or restrictions.",
+  exportedUnprotected: "The copy has no password.",
+  outputsNeedNoPassword: "Not available for a copy with a password.",
+  selectImage: "Select PDF image",
+  selectParagraph: "Select paragraph to edit",
+  editParagraph: "Edit paragraph",
+  processing: "Processing",
+  tools: "PDF tools",
+  allowFontFallback: "Allow substitute font",
+  allowFontFallbackDescription: "Use a similar font if the original cannot represent the edited characters.",
+  outputImages: "Pages as images",
+  outputText: "Extracted text",
+  outputEmbeddedImages: "Embedded images",
+  certificateMissing: "Select a P12/PFX certificate.",
+  closeUnsaved: "There are unsaved changes. Close?",
+  leaveUnsaved: "There are changes not saved locally. Leave the editor?",
+  storageFull: "Could not save local progress. Storage may be full.",
+  exportFailed: "The PDF could not be exported.",
+  scannedPage: "This page is scanned, so its text cannot be searched or edited.",
+  recognizeText: "Recognize text",
+  signatureReason: "Signed with Everend Utensils",
   editHint: "Click a paragraph to edit it, or an image to replace, move or delete it.", drawHint: "Drag on the page to place it. Press Esc to cancel.", markHint: "Drag over the text, or click a paragraph.",
 };
 
@@ -53,16 +121,86 @@ const es: typeof en = {
   replaceImage: "Reemplazar imagen", deleteImage: "Eliminar imagen", deleteText: "Eliminar este texto", revert: "Revertir cambio", imageDeleted: "La imagen se quitará al exportar.",
   redactionHint: "El texto, las imágenes y los dibujos bajo este cuadro se eliminan de forma permanente al exportar.",
   newText: "Nuevo texto", noteText: "Nota", stampText: "APROBADO", approved: "APROBADO", confidential: "CONFIDENCIAL", draft: "BORRADOR", paid: "PAGADO", reviewed: "REVISADO",
+  sidebar: "Panel lateral",
+  bookmarks: "Marcadores",
+  annotations: "Anotaciones",
+  pageName: "Página",
+  noBookmarks: "Este PDF no tiene marcadores. Añade uno para la página actual.",
+  bookmarkTitle: "Título del marcador",
+  addBookmark: "Añadir marcador en la página actual",
+  renameBookmark: "Renombrar marcador",
+  deleteBookmark: "Eliminar marcador",
+  moveUp: "Subir",
+  moveDown: "Bajar",
+  indent: "Anidar",
+  outdent: "Sacar un nivel",
+  noAnnotations: "Este PDF no tenía anotaciones al abrirlo.",
+  selectAnnotation: "Seleccionar anotación",
+  annotationDeleted: "Se elimina al exportar",
+  restoreAnnotation: "Restaurar anotación",
+  deleteAnnotation: "Eliminar anotación",
+  annotationAuthor: "Autor",
+  annotationComment: "Comentario",
+  annotationShape: "Forma",
+  annotationInk: "Dibujo",
+  annotationFreeText: "Cuadro de texto",
+  annotationFile: "Archivo adjunto",
+  continuousView: "Páginas continuas",
+  singleView: "Una página a la vez",
+  protection: "Contraseña",
+  protectionDescription: "Cifra la copia con AES-256.",
+  enableProtection: "Proteger con contraseña",
+  openPassword: "Contraseña para abrir",
+  repeatPassword: "Repite la contraseña",
+  passwordMissing: "Escribe la contraseña para abrir el PDF.",
+  passwordMismatch: "Las contraseñas no coinciden.",
+  passwordTooLong: "La contraseña es demasiado larga.",
+  permissions: "Permitir",
+  allowPrint: "Imprimir",
+  allowCopy: "Copiar texto e imágenes",
+  allowModify: "Modificar el documento",
+  passwordAdvice: "Guarda la contraseña: no se almacena ni se puede recuperar. Cada lector de PDF decide si respeta los permisos.",
+  unprotectedCopy: "El PDF original está protegido. Esta copia quedará sin contraseña ni restricciones.",
+  exportedUnprotected: "La copia no tiene contraseña.",
+  outputsNeedNoPassword: "No están disponibles para una copia con contraseña.",
+  selectImage: "Seleccionar imagen del PDF",
+  selectParagraph: "Seleccionar párrafo para editar",
+  editParagraph: "Editar párrafo",
+  processing: "Procesando",
+  tools: "Herramientas de PDF",
+  allowFontFallback: "Permitir fuente alternativa",
+  allowFontFallbackDescription: "Usar una fuente similar si la original no contiene los caracteres editados.",
+  outputImages: "Páginas como imágenes",
+  outputText: "Texto extraído",
+  outputEmbeddedImages: "Imágenes incrustadas",
+  certificateMissing: "Selecciona un certificado P12/PFX.",
+  closeUnsaved: "Hay cambios sin guardar. ¿Cerrar?",
+  leaveUnsaved: "Hay cambios sin guardar localmente. ¿Salir del editor?",
+  storageFull: "No se pudo guardar el progreso local. Puede faltar espacio de almacenamiento.",
+  exportFailed: "No se pudo exportar el PDF.",
+  scannedPage: "Esta página está escaneada, así que su texto no se puede buscar ni editar.",
+  recognizeText: "Reconocer texto",
+  signatureReason: "Firmado con Everend Utensils",
   editHint: "Haz clic en un párrafo para editarlo, o en una imagen para reemplazarla, moverla o eliminarla.", drawHint: "Arrastra sobre la página para colocarlo. Pulsa Esc para cancelar.", markHint: "Arrastra sobre el texto o haz clic en un párrafo.",
 };
 
 export type EditorLabels = typeof en;
-export function copyFor(language: Language): EditorLabels { return language === "es" ? es : en; }
+const copies: Record<Language, EditorLabels> = { en, es, fr: french, de: german, pt: portuguese, it: italian, zh: chinese, ja: japanese, ko: korean, ru: russian };
+export function copyFor(language: Language): EditorLabels { return copies[language]; }
 
 export function objectTypeLabel(type: string, c: EditorLabels): string {
   const names: Record<string, string> = {
     text: c.text, edit_text: c.edit, image: c.image, edit_image: c.image, signature_visual: c.signature, ink: c.ink, highlight: c.highlight,
-    underline: c.underline, strikeout: c.strikeout, shape: c.shape, note: c.note, link: c.link, redaction: c.redact, stamp: c.stamp, form_field: c.form,
+    underline: c.underline, strikeout: c.strikeout, shape: c.shape, note: c.note, link: c.link, redaction: c.redact, stamp: c.stamp, form_field: c.form, edit_annotation: c.annotations,
+  };
+  return names[type] || type;
+}
+
+/** Names of the annotation types as the PDF stores them. */
+export function annotationTypeLabel(type: string, c: EditorLabels): string {
+  const names: Record<string, string> = {
+    Highlight: c.highlight, Underline: c.underline, Squiggly: c.underline, StrikeOut: c.strikeout, Text: c.note, FreeText: c.annotationFreeText, Square: c.rectangle, Circle: c.ellipse,
+    Line: c.line, PolyLine: c.line, Polygon: c.annotationShape, Ink: c.annotationInk, Stamp: c.stamp, Caret: c.note, FileAttachment: c.annotationFile,
   };
   return names[type] || type;
 }

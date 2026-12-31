@@ -20,6 +20,8 @@ from ..utils.file_manager import OutputManager
 
 
 JOB_STATES = ("queued", "running", "completed", "failed", "cancelled", "interrupted")
+# Estos parámetros nunca se escriben en disco: solo viven en el proceso que los recibió.
+SECRET_PARAMETERS = frozenset({"password"})
 JobEventCallback = Callable[[dict[str, Any]], None]
 
 
@@ -111,7 +113,10 @@ class JobStore:
         approval_required: bool = False,
         output_folder: Optional[str | Path] = None,
         create_subfolders: Optional[bool] = None,
+        owner_pid: Optional[int] = None,
     ) -> dict[str, Any]:
+        """Añade un trabajo. Con owner_pid, solo ese proceso puede ejecutarlo."""
+        parameters = {key: value for key, value in parameters.items() if key not in SECRET_PARAMETERS}
         identifier = job_id or str(uuid.uuid4())
         now = _now()
         config = Config()
@@ -120,8 +125,8 @@ class JobStore:
         with closing(self._connect()) as connection:
             connection.execute(
                 "INSERT INTO jobs (id, operation_id, input_files, parameters, status, created_at, updated_at, "
-                "approval_required, output_folder, create_subfolders) "
-                "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
+                "approval_required, output_folder, create_subfolders, owner_pid) "
+                "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
                 (
                     identifier,
                     operation_id,
@@ -132,6 +137,7 @@ class JobStore:
                     int(approval_required),
                     saved_output_folder,
                     int(saved_subfolders),
+                    owner_pid,
                 ),
             )
         return self.get_job(identifier) or {}
@@ -143,7 +149,8 @@ class JobStore:
                 connection.execute("COMMIT")
                 return None
             row = connection.execute(
-                "SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 1"
+                "SELECT * FROM jobs WHERE status = 'queued' AND (owner_pid IS NULL OR owner_pid = ?) ORDER BY created_at, rowid LIMIT 1",
+                (owner_pid,),
             ).fetchone()
             if row is None:
                 connection.execute("COMMIT")
@@ -375,6 +382,7 @@ class JobManager:
     def __init__(self, store: Optional[JobStore] = None, event_callback: Optional[JobEventCallback] = None) -> None:
         self.store = store or JobStore()
         self._event_callback = event_callback
+        self._secrets: dict[str, dict[str, Any]] = {}
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._worker = threading.Thread(target=self._run, name="everend-job-queue", daemon=True)
@@ -395,15 +403,24 @@ class JobManager:
         definition = OperationRegistry.get(operation_id)
         if definition.execution_mode != "batch":
             raise ValueError("El editor PDF interactivo no se puede ejecutar desde una cola de trabajos.")
-        return self.store.enqueue(
-            operation_id,
-            input_files,
-            parameters,
-            job_id,
-            approval_required,
-            output_folder,
-            create_subfolders,
-        )
+        identifier = job_id or str(uuid.uuid4())
+        secrets = {key: value for key, value in parameters.items() if key in SECRET_PARAMETERS}
+        if secrets:
+            self._secrets[identifier] = secrets
+        try:
+            return self.store.enqueue(
+                operation_id,
+                input_files,
+                parameters,
+                identifier,
+                approval_required,
+                output_folder,
+                create_subfolders,
+                os.getpid() if secrets else None,
+            )
+        except Exception:
+            self._secrets.pop(identifier, None)
+            raise
 
     def _emit(self, payload: dict[str, Any]) -> None:
         if self._event_callback:
@@ -423,6 +440,7 @@ class JobManager:
 
     def _process(self, job: dict[str, Any]) -> None:
         job_id = job["id"]
+        parameters = {**job["parameters"], **self._secrets.pop(job_id, {})}
         token = _JobCancellationToken(self.store, job_id)
         try:
             output_folder = Path(job.get("output_folder") or Config().get_output_folder())
@@ -439,7 +457,7 @@ class JobManager:
             request = OperationRequest(
                 job["operation_id"],
                 [Path(path) for path in input_files],
-                job["parameters"],
+                parameters,
                 output_folder,
             )
 
@@ -552,7 +570,9 @@ def _process_exists(pid: int) -> bool:
 
 def recover_abandoned_jobs(store: JobStore) -> None:
     """Marca como interrumpidos los trabajos cuyo proceso propietario ya no existe."""
-    for job in store.list_jobs(limit=500, status="running"):
+    # Un trabajo en espera con propietario depende de una clave que solo tenía ese proceso.
+    unfinished = store.list_jobs(limit=500, status="running") + store.list_jobs(limit=500, status="queued")
+    for job in unfinished:
         with closing(store._connect()) as connection:
             row = connection.execute("SELECT owner_pid FROM jobs WHERE id = ?", (job["id"],)).fetchone()
         owner_pid = row["owner_pid"] if row else None
@@ -564,6 +584,6 @@ def recover_abandoned_jobs(store: JobStore) -> None:
                 connection.execute(
                     "UPDATE jobs SET status = 'interrupted', cancel_requested = 1, "
                     "error = 'Trabajo interrumpido porque el motor terminó inesperadamente.', "
-                    "finished_at = ?, updated_at = ? WHERE id = ? AND status = 'running'",
+                    "finished_at = ?, updated_at = ? WHERE id = ? AND status IN ('queued', 'running')",
                     (now, now, job["id"]),
                 )

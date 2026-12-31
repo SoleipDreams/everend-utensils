@@ -1,5 +1,13 @@
 import type { Language } from "../i18n";
 import type { BatchMode, FileKind } from "./logic";
+import { german } from "./locales/de";
+import { french } from "./locales/fr";
+import { italian } from "./locales/it";
+import { japanese } from "./locales/ja";
+import { korean } from "./locales/ko";
+import { portuguese } from "./locales/pt";
+import { russian } from "./locales/ru";
+import { chinese } from "./locales/zh";
 
 const english = {
   files: (count: number) => `${count} ${count === 1 ? "file" : "files"}`,
@@ -63,7 +71,10 @@ const spanish: BatchCopy = {
   pageRanges: "Páginas concretas (opcional)", pageRangesHint: "Por ejemplo: 1-3, 5, 8-. Si lo completas, se ignora «Páginas por archivo».", pageRangesError: "Usa números y rangos separados por comas, como 1-3, 5, 8-.",
 };
 
-/** Like the rest of the newer screens, languages without their own text use English. */
+const copies: Record<Language, BatchCopy> = {
+  en: english, es: spanish, fr: french, de: german, pt: portuguese, it: italian, zh: chinese, ja: japanese, ko: korean, ru: russian,
+};
+
 export function batchCopy(language: Language): BatchCopy {
-  return language === "es" ? spanish : english;
+  return copies[language];
 }

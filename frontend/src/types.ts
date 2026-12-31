@@ -6,7 +6,7 @@ export type Tool = {
   extensions: string[];
   min_files: number;
   max_files: number | null;
-  batch_mode?: "each" | "combine" | "single";
+  batch_mode?: "each" | "combine" | "compare" | "single";
   parameters: string[];
   output_formats?: string[];
   accepts_multiple_urls?: boolean;
@@ -33,6 +33,16 @@ export type BatchItem = {
   status: "pending" | "running" | "completed" | "failed";
   output_files: string[];
   error?: string | null;
+};
+
+export type Comparison = {
+  identical: boolean;
+  modified: number;
+  added: number;
+  removed: number;
+  visual_pages: number;
+  added_pages: number[];
+  removed_pages: number[];
 };
 
 export type OutputSettings = {

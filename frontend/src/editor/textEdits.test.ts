@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { screenToPagePoint } from "./geometry";
 import { applyMutation, createHistory, createObject, historyReducer } from "./store";
-import { findInDocument, isTextEdited, linePlacement, markedLines, replaceInRuns, replaceMatches } from "./textEdits";
+import { buildParagraph, findInDocument, isTextEdited, linePlacement, markedLines, paragraphObject, replaceInRuns, replaceMatches, wholeParagraphEdit } from "./textEdits";
 import type { PdfEditorDocument, PdfPageDescriptor } from "./types";
 
 const span = (text: string, x: number, y: number, paragraph: number, flags = 0) => ({ text, bounds: { x, y, width: text.length * 5, height: 11 }, origin: [x, y + 10] as [number, number], font: "Arial", font_xref: 3, size: 10, color: 0, flags, paragraph_id: paragraph });
@@ -24,7 +24,7 @@ describe("find and replace", () => {
     const document = makeDocument();
     let history = createHistory(document);
     history = historyReducer(history, { type: "mutate", mutation: replaceMatches(document, findInDocument(document, "contrato"), "Acuerdo") });
-    expect(history.present.objects.map((item) => item.payload.text)).toEqual(["Acuerdo ANUAL del año", "El Acuerdo termina"]);
+    expect(history.present.objects.map((item) => item.payload.text)).toEqual(["Acuerdo ANUAL", "El Acuerdo termina"]);
     expect((history.present.objects[0].payload.runs as Array<{ text: string; flags: number }>)[1]).toMatchObject({ text: "ANUAL", flags: 16 });
     expect(findInDocument(history.present, "contrato")).toEqual([]);
     const again = applyMutation(history.present, replaceMatches(history.present, findInDocument(history.present, "acuerdo"), "Pacto"));
@@ -37,10 +37,52 @@ describe("find and replace", () => {
   });
 });
 
+describe("independent lines", () => {
+  const address = () => ({ pages: [page("a", [span("Empresa Uno", 20, 40, 1), span("Calle Mayor 123, Madrid", 20, 54, 1), span("Tel. 555", 20, 68, 1)])], objects: [], document_operations: {} }) as PdfEditorDocument;
+  const replace = (document: PdfEditorDocument, from: string, to: string) => applyMutation(document, replaceMatches(document, findInDocument(document, from), to));
+
+  it("rewrites only the lines whose text changed", () => {
+    const once = replace(address(), "uno", "Dos");
+    expect(once.objects).toHaveLength(1);
+    expect(once.objects[0]).toMatchObject({ payload: { text: "Empresa Dos", original_text: "Empresa Uno", line: 0, original_bounds: [{ y: 40 }] } });
+    const twice = replace(replace(once, "tel.", "Fono"), "dos", "Tres");
+    expect(twice.objects.map((item) => item.payload.text)).toEqual(["Empresa Tres", "Fono 555"]);
+    expect(findInDocument(twice, "tres calle")).toHaveLength(1);
+  });
+
+  it("reflows the paragraph when a line no longer fits, without joining the others", () => {
+    const { objects } = replace(replace(address(), "uno", "Dos"), "madrid", "Comunidad Autónoma de Madrid, España");
+    expect(objects).toHaveLength(1);
+    expect(objects[0].payload.line).toBeUndefined();
+    expect(objects[0].payload.text).toBe("Empresa Dos\nCalle Mayor 123, Comunidad Autónoma de Madrid, España\nTel. 555");
+  });
+
+  it("keeps the breaks of an address or list and joins a text that wraps", () => {
+    const text = (...lines: string[]) => buildParagraph(lines.map((line, index) => span(line, 20, 40 + 14 * index, 1))).text;
+    expect(text("Empresa Uno", "Calle Mayor 123, Madrid", "Tel. 555")).toBe("Empresa Uno\nCalle Mayor 123, Madrid\nTel. 555");
+    expect(text("- Pan de centeno", "- Leche")).toBe("- Pan de centeno\n- Leche");
+    expect(text("Este es un texto que ocupa varias", "líneas y continúa en la siguiente", "hasta terminar aquí")).toBe("Este es un texto que ocupa varias líneas y continúa en la siguiente hasta terminar aquí");
+    expect(text("El precio bien-", "conocido")).toBe("El precio bien-conocido");
+  });
+
+  it("takes over the edited lines when the whole paragraph is edited by hand", () => {
+    const document = replace(address(), "uno", "Dos");
+    const next = applyMutation(document, wholeParagraphEdit(document, document.pages[0], 1, 5).mutation);
+    expect(next.objects.map((item) => item.payload.text)).toEqual(["Empresa Dos\nCalle Mayor 123, Madrid\nTel. 555"]);
+    expect(isTextEdited(next.objects[0])).toBe(true);
+  });
+
+  it("finds and replaces texts added by the user", () => {
+    const document = { ...address(), objects: [createObject("a", "text", 1, { payload: { text: "Nota uno y uno" } })] };
+    expect(findInDocument(document, "uno")).toHaveLength(3);
+    expect(replace(document, "uno", "dos").objects.map((item) => item.payload.text)).toEqual(["Nota dos y dos", "Empresa dos"]);
+  });
+});
+
 describe("page geometry", () => {
   it("does not treat a selected paragraph as edited until something changes", () => {
     const document = makeDocument();
-    const [object] = applyMutation(document, replaceMatches(document, findInDocument(document, "contrato"), "Contrato")).objects;
+    const object = paragraphObject(document.pages[0], document.pages[0].text_blocks!, 1, 1);
     expect(isTextEdited(object)).toBe(false);
     expect(isTextEdited({ ...object, bounds: { ...object.bounds, y: 90 } })).toBe(true);
     expect(linePlacement(object, 2).lineHeight).toBe("28px");

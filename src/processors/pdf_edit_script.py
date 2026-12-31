@@ -71,6 +71,13 @@ ACTIONS: dict[str, tuple[str, dict[str, Any], tuple[tuple[str, ...], ...]]] = {
         {"order": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1}},
         (("order",),),
     ),
+    "bookmarks": (
+        "Reemplaza los marcadores (índice de navegación) del PDF. Las páginas que elimines pierden los suyos.",
+        {"items": {"type": "array", "description": "Marcadores en orden. level 1 es el nivel superior.", "items": {
+            "type": "object", "properties": {"title": _TEXT, "page": _PAGE, "level": {"type": "integer", "minimum": 1, "default": 1}},
+            "required": ["title", "page"], "additionalProperties": False}}},
+        (("items",),),
+    ),
     "document": (
         "Aplica marca de agua, encabezado, pie, numeración o metadatos a todo el documento.",
         {"watermark": _TEXT, "header": _TEXT, "footer": _TEXT, "page_numbers": {"type": "boolean"},
@@ -138,6 +145,15 @@ class PDFEditScript:
                     raise ValueError(f"{where} ({action}): «{name}» no puede estar vacío.")
                 if schema["type"] in {"integer", "number"} and value < schema.get("minimum", value):
                     raise ValueError(f"{where} ({action}): «{name}» debe ser {schema['minimum']} o más.")
+                if name == "items":
+                    previous = 0
+                    for entry in value:
+                        level = entry.get("level", 1) if isinstance(entry, dict) else 0
+                        if not isinstance(entry, dict) or set(entry) - {"title", "page", "level"} or not str(entry.get("title") or "").strip() or not _KINDS["integer"](entry.get("page")) or entry["page"] < 1 or not _KINDS["integer"](level):
+                            raise ValueError(f"{where} ({action}): cada marcador necesita «title» y «page», y admite «level».")
+                        if not 1 <= level <= previous + 1:
+                            raise ValueError(f"{where} ({action}): «{entry['title']}» salta niveles. El primero es 1 y cada uno puede bajar solo un nivel.")
+                        previous = level
                 if name == "color" and not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
                     raise ValueError(f"{where} ({action}): «color» debe tener el formato #rrggbb.")
 
@@ -274,6 +290,12 @@ class PDFEditScript:
                         raise ValueError(f"{where}: usa cada página una sola vez, entre 1 y {total}.")
                     order = [index for index in requested if index in order]
                     matches = len(order)
+                elif action == "bookmarks":
+                    missing = next((item["page"] for item in edit["items"] if item["page"] > total), None)
+                    if missing:
+                        raise ValueError(f"{where}: la página {missing} no existe; el PDF tiene {total}.")
+                    operations["bookmarks"] = [{"title": item["title"].strip(), "page_id": pages[item["page"] - 1]["id"], "level": item.get("level", 1)} for item in edit["items"]]
+                    matches = len(edit["items"])
                 elif action == "document":
                     operations.update({key: edit[key] for key in ("watermark", "header", "footer", "page_numbers") if key in edit})
                     operations.setdefault("metadata", {}).update({key: edit[key] for key in ("title", "author", "subject") if key in edit})
@@ -458,6 +480,8 @@ def inspect_for_agent(path: Path, pages: str = "", include_text: bool = True, ma
         "pages": result,
         "next_page": next_page,
         "scanned_pages": scanned,
+        **({"next_step": "Usa run_ocr_pdf para poder leer y buscar el texto de scanned_pages."} if scanned else {}),
+        "bookmarks": [{"title": title, "page": page, "level": level} for level, title, page in details["table_of_contents"]],
         "form_fields": [{"name": field["name"], "page": field["page_index"] + 1, "type": field["field_type"], "value": field["value"], "options": field["options"]} for field in details["forms"]],
         "signed": any(signature["signed"] for signature in details["signatures"]),
     }

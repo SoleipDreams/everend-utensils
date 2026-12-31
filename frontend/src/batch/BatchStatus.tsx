@@ -40,7 +40,7 @@ export function BatchProgress({ items, language }: { items: BatchItem[]; languag
   );
 }
 
-export function BatchResults({ items, language, renderOutput }: { items: BatchItem[]; language: Language; renderOutput: (path: string) => ReactNode }) {
+export function BatchResults({ items, language, emptyText, renderOutput }: { items: BatchItem[]; language: Language; emptyText?: string | null; renderOutput: (path: string) => ReactNode }) {
   const copy = batchCopy(language);
   const folders = repeatedFolders(items.map((item) => item.input));
   const failures = items.filter((item) => item.status !== "completed");
@@ -54,7 +54,7 @@ export function BatchResults({ items, language, renderOutput }: { items: BatchIt
       {completed.map((item, index) => (
         <details key={`${index}-${item.input}`} open={completed.length <= 3}>
           <summary><CircleCheck size={16} aria-hidden="true" /><span title={item.input}><ItemName path={item.input} folders={folders} /></span><small>{copy.results(item.output_files.length)}</small></summary>
-          {item.output_files.length ? <div className="output-list">{item.output_files.map(renderOutput)}</div> : <p>{copy.noOutputs}</p>}
+          {item.output_files.length ? <div className="output-list">{item.output_files.map(renderOutput)}</div> : <p>{emptyText || copy.noOutputs}</p>}
         </details>
       ))}
     </div>

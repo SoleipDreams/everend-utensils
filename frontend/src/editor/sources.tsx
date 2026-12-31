@@ -75,9 +75,9 @@ export function AssetImage({ path, contain = true }: { path: string; contain?: b
   return source ? <img className="asset-image" src={source} alt="" draggable={false} style={{ objectFit: contain ? "contain" : "fill" }} /> : <span className="asset-image-pending"><FileImage size={26} /></span>;
 }
 
-export function PageView({ page, mainPath, mainDocument, scale, rotation = 0 }: { page: PdfPageDescriptor; mainPath: string; mainDocument: PDFDocumentProxy; scale: number; rotation?: number }) {
+export function PageView({ page, mainPath, mainDocument, scale, rotation = 0, hidden, eager }: { page: PdfPageDescriptor; mainPath: string; mainDocument: PDFDocumentProxy; scale: number; rotation?: number; hidden?: string; eager?: boolean }) {
   const document = usePageDocument(page, mainPath, mainDocument);
-  if (page.kind === "source" && document) return <PDFCanvas document={document} pageIndex={page.source_index || 0} scale={scale} rotation={rotation} />;
+  if (page.kind === "source" && document) return <PDFCanvas document={document} pageIndex={page.source_index || 0} scale={scale} rotation={rotation} hidden={hidden} eager={eager} />;
   const turned = rotation % 180 !== 0;
   return <div className="synthetic-page" style={{ width: (turned ? page.height : page.width) * scale, height: (turned ? page.width : page.height) * scale }}>
     {page.kind === "image" && page.asset_path && <div style={{ position: "absolute", left: "50%", top: "50%", width: page.width * scale, height: page.height * scale, transform: `translate(-50%, -50%) rotate(${rotation}deg)` }}><AssetImage path={page.asset_path} /></div>}

@@ -1,0 +1,116 @@
+import { Fragment, useState, type MutableRefObject, type PointerEvent } from "react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import { Move } from "lucide-react";
+import { RichTextEditor, type FontSource } from "./RichTextEditor";
+import { hiddenAnnotations, isImageEdited, ObjectView } from "./ObjectView";
+import { PageView, usePageDocument } from "./sources";
+import { annotationTypeLabel, type EditorLabels } from "./labels";
+import { boundsFromPoints, displaySize, growBounds, unionBounds, type Point } from "./geometry";
+import { isTextEdited, linePlacement, markedLines, paragraphIdOf, type TextMatch, type TextRun } from "./textEdits";
+import type { PdfAnnotation, PdfBounds, PdfDocumentOperations, PdfEditorObject, PdfObjectType, PdfPageDescriptor } from "./types";
+
+export type ToolId = "select" | "crop" | PdfObjectType;
+export type Corner = "nw" | "ne" | "sw" | "se";
+type TextParts = NonNullable<PdfPageDescriptor["text_blocks"]>;
+type ScreenPoint = { x: number; y: number };
+
+const CORNERS: Corner[] = ["nw", "ne", "sw", "se"];
+export const MARK_TOOLS = new Set<ToolId>(["highlight", "underline", "strikeout", "redaction"]);
+/** Marks and notes are chosen before the text below them; a frame around the text is not. */
+const FRONT_ANNOTATIONS = new Set(["Highlight", "Underline", "StrikeOut", "Squiggly", "Text", "FreeText", "Stamp", "Caret", "FileAttachment"]);
+
+export function isMovable(item: PdfEditorObject) { return !item.locked && item.type !== "edit_annotation" && !(item.type === "edit_image" && item.payload.action === "delete"); }
+
+export function paragraphRegions(page: PdfPageDescriptor) {
+  const groups = new Map<number, TextParts>();
+  (page.text_blocks || []).forEach((block, index) => {
+    const id = paragraphIdOf(block, index);
+    const parts = groups.get(id);
+    if (parts) parts.push(block); else groups.set(id, [block]);
+  });
+  return [...groups].map(([id, parts]) => ({ id, parts, bounds: unionBounds(parts.map((part) => part.bounds)) }));
+}
+
+export type SurfaceActions = {
+  pointerDown: (event: PointerEvent<HTMLDivElement>, page: PdfPageDescriptor) => void;
+  pointerMove: (event: PointerEvent<HTMLDivElement>, page: PdfPageDescriptor) => void;
+  pointerUp: (page: PdfPageDescriptor) => void;
+  cancelDrawing: () => void;
+  chooseParagraph: (page: PdfPageDescriptor, id: number, point: ScreenPoint) => void;
+  chooseImage: (page: PdfPageDescriptor, id: string, bounds: PdfBounds) => void;
+  chooseAnnotation: (page: PdfPageDescriptor, annotation: PdfAnnotation) => void;
+  startEditing: (object: PdfEditorObject, point: ScreenPoint) => void;
+  startDrag: (event: PointerEvent<HTMLElement>, object: PdfEditorObject) => void;
+  startResize: (event: PointerEvent<HTMLElement>, object: PdfEditorObject, corner: Corner) => void;
+  drag: (event: PointerEvent<HTMLElement>, page: PdfPageDescriptor) => void;
+  finishDrag: () => void;
+  changeText: (object: PdfEditorObject, text: string, runs: TextRun[]) => void;
+  endEditing: (id: string) => void;
+};
+
+/** One page with everything drawn on it: the PDF, its editable regions, the objects and the previews. */
+export function PageSurface({ page, index, pageCount, objects, matches, currentMatch, operations, mainPath, mainDocument, fontSource, zoom, tool, selectedIds, editingTextId, editPoint, draftBounds, draftPoints, actions, labels: c }: {
+  page: PdfPageDescriptor; index: number; pageCount: number; objects: PdfEditorObject[]; matches: TextMatch[]; currentMatch?: TextMatch; operations: PdfDocumentOperations;
+  mainPath: string; mainDocument: PDFDocumentProxy; fontSource?: FontSource; zoom: number; tool: ToolId; selectedIds: string[]; editingTextId: string | null; editPoint: MutableRefObject<ScreenPoint | null>;
+  draftBounds: Record<string, PdfBounds>; draftPoints: Point[]; actions: SurfaceActions; labels: EditorLabels;
+}) {
+  const [hovered, setHovered] = useState<string | null>(null);
+  const pageDocument = usePageDocument(page, mainPath, mainDocument);
+  const drawing = tool !== "select" && tool !== "edit_text";
+  const place = (bounds: PdfBounds) => ({ left: bounds.x * zoom, top: bounds.y * zoom, width: bounds.width * zoom, height: bounds.height * zoom });
+  const visibleArea = page.crop || { x: 0, y: 0, width: page.width, height: page.height };
+  const furniture = displaySize({ ...page, width: visibleArea.width, height: visibleArea.height });
+  const footerText = [operations.footer?.trim(), operations.page_numbers ? `${index + 1} / ${pageCount}` : ""].filter(Boolean).join("  ");
+  const draftArea = draftPoints.length > 1 && tool !== "ink" ? boundsFromPoints([draftPoints[0], draftPoints[draftPoints.length - 1]]) : null;
+  const draftMarks = draftArea && MARK_TOOLS.has(tool) && tool !== "redaction" ? markedLines(page, draftArea) : [];
+  const masks = objects.flatMap((item) => item.type === "edit_text" && (editingTextId === item.id || isTextEdited(item)) ? (item.payload.original_bounds as PdfBounds[] | undefined) || []
+    : item.type === "edit_image" && isImageEdited({ ...item, bounds: draftBounds[item.id] || item.bounds }) ? [growBounds(item.payload.original_bounds as PdfBounds, 1)] : []);
+  const deleted = new Set(objects.filter((item) => item.type === "edit_annotation" && item.payload.action === "delete").map((item) => item.payload.xref));
+  const hover = (id: string) => ({ onPointerEnter: () => setHovered(id), onPointerLeave: () => setHovered(null) });
+  const highlight = (id: string) => `content-hover-highlight ${hovered === id ? "visible" : ""}`;
+
+  return <div className="page-stage" style={{ width: page.width * zoom, height: page.height * zoom, transform: `translate(-50%, -50%) rotate(${page.rotation}deg)` }}>
+    <PageView page={page} mainPath={mainPath} mainDocument={mainDocument} scale={zoom} hidden={hiddenAnnotations(objects)} eager />
+    <div className={`editor-overlay tool-${tool} ${drawing ? "drawing" : ""}`} onPointerDown={(event) => actions.pointerDown(event, page)} onPointerMove={(event) => actions.pointerMove(event, page)} onPointerUp={() => actions.pointerUp(page)} onPointerCancel={actions.cancelDrawing}>
+      {page.image_blocks?.map((image) => <Fragment key={image.id}>
+        <div className={`${highlight(image.id)} image-hover-highlight`} style={place(image.bounds)} />
+        <button type="button" className="image-hit-area" aria-label={c.selectImage} style={place(image.bounds)} {...hover(image.id)} onClick={() => { if (!drawing) actions.chooseImage(page, image.id, image.bounds); }} />
+      </Fragment>)}
+      {paragraphRegions(page).map(({ id, bounds }) => <Fragment key={`paragraph-${id}`}>
+        <div className={highlight(`paragraph-${id}`)} style={place(bounds)} />
+        <button type="button" className="text-hit-area" aria-label={c.selectParagraph} style={place(bounds)} {...hover(`paragraph-${id}`)} onClick={(event) => { if (!drawing) actions.chooseParagraph(page, id, { x: event.clientX, y: event.clientY }); }} />
+      </Fragment>)}
+      {tool === "select" && page.annotations?.filter((annotation) => !deleted.has(annotation.xref)).map((annotation) => <Fragment key={`annotation-${annotation.xref}`}>
+        <div className={highlight(`annotation-${annotation.xref}`)} style={place(annotation.bounds)} />
+        <button type="button" className={`annotation-hit-area ${FRONT_ANNOTATIONS.has(annotation.type) ? "front" : ""}`} aria-label={`${c.selectAnnotation}: ${annotationTypeLabel(annotation.type, c)}`} title={annotation.text || undefined} style={place(annotation.bounds)} {...hover(`annotation-${annotation.xref}`)} onClick={() => actions.chooseAnnotation(page, annotation)} />
+      </Fragment>)}
+      {masks.map((bounds, position) => <div key={`mask-${position}`} className="edit-text-mask" style={place(bounds)} />)}
+      {matches.map((match, position) => match.rects.map((rect, part) => <div key={`match-${position}-${part}`} className={`find-match ${match === currentMatch ? "current" : ""}`} style={place(rect)} />))}
+      {objects.map((item) => {
+        const bounds = draftBounds[item.id] || item.bounds;
+        const selected = selectedIds.includes(item.id);
+        const editing = item.type === "edit_text" && editingTextId === item.id;
+        return <div key={item.id} className={`editor-object object-${item.type} ${item.type === "edit_annotation" ? `annotation-${item.payload.annotation_type}` : ""} ${selected ? "selected" : ""} ${item.locked ? "locked" : ""}`} style={{ ...place(bounds), color: item.style.color, background: item.type === "redaction" ? item.style.fill : undefined, transform: item.rotation ? `rotate(${item.rotation}deg)` : undefined }}
+          onPointerDown={(event) => {
+            if (item.type === "edit_text" && !item.locked && !drawing && !event.shiftKey && !event.ctrlKey) { event.stopPropagation(); actions.startEditing(item, { x: event.clientX, y: event.clientY }); } else actions.startDrag(event, item);
+          }} onPointerMove={(event) => actions.drag(event, page)} onPointerUp={actions.finishDrag} onPointerCancel={actions.finishDrag}>
+          {editing
+            ? <RichTextEditor key={item.id} object={item} zoom={zoom} initialPoint={editPoint.current} fontSource={fontSource} placement={linePlacement(item, zoom)} label={c.editParagraph} onChange={(text, runs) => actions.changeText(item, text, runs)} onBlur={() => actions.endEditing(item.id)} />
+            : <div className="object-content" style={{ opacity: item.style.opacity ?? 1 }}><ObjectView item={item} bounds={bounds} zoom={zoom} fontSource={fontSource} pageDocument={pageDocument} pageIndex={page.source_index || 0} /></div>}
+          {selected && isMovable(item) && !drawing && item.type !== "note" && <>
+            {item.type === "edit_text" && <span className="move-handle" title={c.move} onPointerDown={(event) => actions.startDrag(event, item)}><Move size={12} /></span>}
+            {CORNERS.map((corner) => <span key={corner} className={`resize-handle ${corner}`} onPointerDown={(event) => actions.startResize(event, item, corner)} />)}
+          </>}
+        </div>;
+      })}
+      {page.crop && <div className="crop-area" style={place(page.crop)} />}
+      {(operations.header?.trim() || operations.watermark?.trim() || footerText) && <div className="page-furniture" style={place(visibleArea)}><div style={{ width: furniture.width * zoom, height: furniture.height * zoom, transform: `translate(-50%, -50%) rotate(${-page.rotation}deg)`, fontSize: 9 * zoom }}>
+        {operations.header?.trim() && <span style={{ top: 18 * zoom }}>{operations.header}</span>}
+        {operations.watermark?.trim() && <span className="watermark-preview" style={{ top: "50%", fontSize: Math.min(42, 1.7 * furniture.width / operations.watermark.length) * zoom }}>{operations.watermark}</span>}
+        {footerText && <span style={{ bottom: 20 * zoom }}>{footerText}</span>}
+      </div></div>}
+      {tool === "ink" && draftPoints.length > 1 && <svg className="draft-ink"><polyline points={draftPoints.map(([x, y]) => `${x * zoom},${y * zoom}`).join(" ")} fill="none" stroke="#172033" strokeWidth={2 * zoom} strokeLinecap="round" strokeLinejoin="round" /></svg>}
+      {draftArea && (draftMarks.length ? draftMarks : [draftArea]).map((bounds, position) => <div key={`draft-${position}`} className="draft-area" style={place(bounds)} />)}
+    </div>
+  </div>;
+}

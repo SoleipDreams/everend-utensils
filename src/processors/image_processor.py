@@ -228,7 +228,7 @@ class ImageProcessor:
             document = fitz.open(str(pdf_path))
             if document.needs_pass:
                 document.close()
-                raise PermissionError("El PDF está protegido con contraseña.")
+                raise PermissionError("El PDF está protegido con contraseña. Usa antes «Quitar contraseña» para crear una copia sin ella.")
             scale = dpi / 72.0
             matrix = fitz.Matrix(scale, scale)
             output_files = []
