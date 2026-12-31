@@ -14,6 +14,7 @@ from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
 from ..processors.pdf_tools import PDFTools
 from ..processors.pdf_privacy import redact_personal_data, validate_redaction
+from ..processors.photo_scan import scan_to_pdf
 from ..processors.pdf_edit_script import PDFEditScript, review_for_agent
 from ..processors.pdf_series import run_series
 from ..processors import pdf_signature
@@ -128,6 +129,12 @@ class OperationService:
         elif operation == "fill_series":
             outputs, details = run_series(files[0], params, lambda: self._output_folder("pdf", f"{files[0].stem}_serie"),
                                           lambda value: self._report(progress_callback, 10 + int(value * 0.88)), lambda message: self._report_status(status_callback, message), token)
+            metadata.update(details)
+        elif operation == "scan_photos":
+            outputs, details = scan_to_pdf(
+                files, params, lambda stem: self._output("pdf", stem, "escaneado", ".pdf"),
+                lambda value: self._report(progress_callback, 10 + int(value * 0.88)), token, lambda message: self._report_status(status_callback, message),
+            )
             metadata.update(details)
         elif operation == "crop_image":
             output = self._output("image", files[0].stem, "recortado", files[0].suffix)

@@ -144,6 +144,34 @@ _RENAME_PARAMETERS: dict[str, dict[str, Any]] = {
 }
 
 
+SCAN_PROPERTIES: dict[str, dict[str, Any]] = {
+    "scan_mode": {"type": "string", "enum": ["auto", "color", "bw", "photo"], "default": "auto", "description": "auto limpia los documentos en color y deja las demás fotos sin cambios; color; bw, blanco y negro, pesa menos; photo no recorta ni cambia los colores."},
+    "page_size": {"type": "string", "enum": ["auto", "a4", "letter"], "default": "auto", "description": "auto usa el tamaño de cada hoja; las tarjetas van a tamaño real en una página A4."},
+    "one_per_photo": {"type": "boolean", "default": False, "description": "true crea un PDF por foto; false, uno solo con todas."},
+    "two_sided": {"type": "boolean", "default": False, "description": "true pone cada dos fotos en una página: el frente y el dorso de una tarjeta, en ese orden."},
+    "recognize_text": {"type": "boolean", "default": True, "description": "Añade el texto reconocido para poder buscarlo y gira las hojas que estén de lado o al revés. Si no hay OCR, el PDF se crea igual y se avisa."},
+    "order": {"type": "array", "items": {"type": "string"}, "description": "Rutas o nombres de las fotos en el orden deseado. Las que falten van al final. Si se omite, se usa el orden de input_files."},
+    "photos": {
+        "type": "array",
+        "description": "Correcciones, solo para las fotos que las necesiten.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "file": {"type": "string", "description": "Ruta o nombre de la foto."},
+                "corners": {
+                    "type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                    "description": "Esquinas de la hoja como [x, y] entre 0 y 1, sobre la foto derecha: arriba izquierda, arriba derecha, abajo derecha y abajo izquierda. [[0,0],[1,0],[1,1],[0,1]] usa la foto completa.",
+                },
+                "rotation": {"type": "integer", "enum": [0, 90, 180, 270], "description": "Giro en el sentido del reloj después de enderezar. Si se indica, no se busca el sentido del texto."},
+                "mode": {"type": "string", "enum": ["auto", "color", "bw", "photo"]},
+                "exclude": {"type": "boolean", "description": "true deja la foto fuera del PDF."},
+            },
+            "required": ["file"],
+        },
+    },
+}
+
+
 def _parameter_property(operation_id: str, name: str) -> dict[str, Any]:
     if name == "url":
         return {"type": "string", "description": "Enlaces de video autorizados, separados por espacios o saltos de línea."}
@@ -188,6 +216,8 @@ def _parameter_property(operation_id: str, name: str) -> dict[str, Any]:
         return _SERIES_PARAMETERS[name]
     if operation_id == "rename_by_content":
         return _RENAME_PARAMETERS[name]
+    if operation_id == "scan_photos":
+        return SCAN_PROPERTIES[name]
     if name == "page_ranges":
         return {"type": "string", "description": "Rangos separados por comas; cada uno genera un archivo. Ejemplo: 1-3,5,8-. Tiene prioridad sobre pages_per_file."}
     if name == "compression":
@@ -233,6 +263,7 @@ def _required_parameters(operation_id: str) -> set[str]:
         "pdf_to_images": {"dpi", "group_by_file"},
         "ocr_pdf": {"ocr_language", "all_pages"},
         "redact_personal_data": set(OperationRegistry.get("redact_personal_data").parameters),
+        "scan_photos": {"scan_mode", "page_size", "one_per_photo", "two_sided", "recognize_text", "ocr_language", "order", "photos"},
         "protect_pdf": {"allow_print", "allow_copy", "allow_modify"},
         "enhance_image": {"scale", "tile_size"},
         "audio_to_text": {"language"},
@@ -350,7 +381,7 @@ def _job_summary(job: dict[str, Any]) -> dict[str, Any]:
     if notes:
         summary["details"] = notes
     if not notes:
-        summary.update({key: metadata[key] for key in ("plan", "warnings", "removed_signatures") if metadata.get(key)})
+        summary.update({key: metadata[key] for key in ("note", "plan", "warnings", "removed_signatures") if metadata.get(key)})
     if job["operation_id"] == "compare_pdfs" and "identical" in metadata:
         summary["comparison"] = {key: value for key, value in metadata.items() if key not in {"operation_id", "label"}}
     if job.get("error"):

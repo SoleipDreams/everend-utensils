@@ -1,9 +1,11 @@
 import type { Language } from "../i18n";
+import { scanToolTexts } from "../review/scan/copy";
 
 type Entry = { label: string; description: string; category: string };
 
 /** Names and descriptions of the document tools: OCR, tables, comparison and passwords. */
 const texts: Record<string, Record<Language, [label: string, description: string]>> = {
+  scan_photos: scanToolTexts,
   ocr_pdf: {
     en: ["Recognize text (OCR)", "Make scanned PDFs searchable and copyable without changing how they look."],
     es: ["Reconocer texto (OCR)", "Haz que se pueda buscar y copiar el texto de un PDF escaneado, sin cambiar su aspecto."],

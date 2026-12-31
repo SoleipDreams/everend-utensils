@@ -20,4 +20,5 @@ export const reviewPanels: Record<string, ComponentType<ReviewPanelProps> | unde
   rename_by_content: RenamePanel,
   sign_pdf: SignPanel,
   redact_personal_data: lazy(() => import("./privacy/PrivacyPanel")),
+  scan_photos: lazy(() => import("./scan/ScanPanel")),
 };
