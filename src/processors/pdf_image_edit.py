@@ -27,6 +27,8 @@ try:
 except ImportError:  # pragma: no cover - compatibility with older PyMuPDF
     import fitz  # type: ignore[no-redef]
 
+from .pdf_text_fonts import page_number
+
 
 ACTIONS = ("move", "resize", "rotate", "flip", "opacity", "crop", "replace", "delete")
 _PLACEMENT_ACTIONS = ("move", "resize", "rotate", "flip")
@@ -970,9 +972,10 @@ class ImageEditor:
         self._private: dict[int, int] = {}
         self._wrapped: set[int] = set()
         self._discarded: dict[tuple[str, str, str], dict[bytes, tuple[int, Any]]] = {}
+        self.placed: dict[int, fitz.Rect] = {}  # Final place of each edited image, by the identity of its edit.
 
     def _warn(self, page: fitz.Page, item: dict[str, Any], code: str, message: str) -> None:
-        self.warnings.append({"page": page.number + 1, "object_id": item.get("id"), "code": code, "message": message})
+        self.warnings.append({"page": page_number(page), "object_id": item.get("id"), "code": code, "message": message})
 
     # -------- edits of existing images
 
@@ -990,10 +993,14 @@ class ImageEditor:
             try:
                 edits.append(self._plan(page, item, draw))
             except ValueError as exc:
-                raise ValueError(f"Página {page.number + 1}, imagen {draw.id}: {exc}") from exc
+                raise ValueError(f"Página {page_number(page)}, imagen {draw.id}: {exc}") from exc
             edit = edits[-1]
+            if not edit.delete:
+                # An image that was only moved keeps the clip that hides part of it.
+                kept = draw.bounds if draw.visible and not edit.xref else None
+                self.placed[id(item)] = _box(_points(edit.transform, tuple(kept))) if kept else _box(_points(edit.matrix))
             if draw.xref and (edit.delete or edit.xref):
-                self._discarded.setdefault(self._shape(draw.xref), {}).setdefault(self._content(draw.xref), (page.number + 1, item.get("id")))
+                self._discarded.setdefault(self._shape(draw.xref), {}).setdefault(self._content(draw.xref), (page_number(page), item.get("id")))
         self._rewrite(page, edits)
         # The stored thumbnail would still show the previous image.
         if self.document.xref_get_key(page.xref, "Thumb")[0] != "null":
@@ -1005,7 +1012,7 @@ class ImageEditor:
         identified = next((draw for draw in draws if draw.id == payload.get("image_id")), None)
         if identified and (original is None or _similar(identified.bounds, original, 1.5) or _similar(identified.full, original, 1.5)):
             if identified.index in taken:
-                raise ValueError(f"Página {page.number + 1}: hay dos cambios distintos para la misma imagen ({identified.id}).")
+                raise ValueError(f"Página {page_number(page)}: hay dos cambios distintos para la misma imagen ({identified.id}).")
             return identified
         if original is not None:
             for box in ("bounds", "full"):
@@ -1015,7 +1022,7 @@ class ImageEditor:
                     if len(matches) > 1:
                         self._warn(page, item, "image_ambiguous", "Hay varias imágenes en el mismo lugar. Se modificó la que está más arriba.")
                     return free[-1]
-        raise ValueError(f"Página {page.number + 1}: no se encontró la imagen original que se quiere modificar.")
+        raise ValueError(f"Página {page_number(page)}: no se encontró la imagen original que se quiere modificar.")
 
     def _plan(self, page: fitz.Page, item: dict[str, Any], draw: ImageDraw) -> _Edit:
         payload = item.get("payload") or {}
@@ -1386,9 +1393,9 @@ class ImageEditor:
                 document.xref_set_key(owner, path, "null")
             except ValueError:
                 remaining.add(content)
-        for page_number, object_id in (found for group in self._discarded.values() for content, found in group.items() if content in remaining):
+        for number, object_id in (found for group in self._discarded.values() for content, found in group.items() if content in remaining):
             self.warnings.append({
-                "page": page_number, "object_id": object_id, "code": "image_still_in_file",
+                "page": number, "object_id": object_id, "code": "image_still_in_file",
                 "message": "La imagen original completa sigue dentro del archivo porque aparece en otro lugar del documento.",
             })
 

@@ -17,6 +17,7 @@ import zlib
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any, Iterator
 
 try:
@@ -24,7 +25,7 @@ try:
 except ImportError:  # pragma: no cover - compatibility with older PyMuPDF
     import fitz  # type: ignore[no-redef]
 
-from .pdf_text_fonts import LIGATURES, Face, blank_codes, font_catalog, plain_font_name, probe_font, standard_font, subset_font, substitute_paths
+from .pdf_text_fonts import LIGATURES, Face, blank_codes, font_catalog, page_number, plain_font_name, probe_font, standard_font, subset_font, substitute_paths
 
 
 MINIMUM_SCALE = 0.6
@@ -76,7 +77,7 @@ def links_kept(page: fitz.Page) -> Iterator[None]:
 @dataclass
 class Letter:
     text: str
-    box: fitz.Rect
+    area: tuple[float, float, float, float]
     origin: tuple[float, float]
     size: float
     height: float  # Font size measured vertically. `size` also depends on the horizontal scale.
@@ -84,6 +85,11 @@ class Letter:
     color: int
     upright: bool
     span: int
+
+    @cached_property
+    def box(self) -> fitz.Rect:
+        """Built only for the letters that need it, because a page has thousands."""
+        return fitz.Rect(self.area)
 
 
 @dataclass
@@ -160,9 +166,9 @@ def _read_letters(page: fitz.Page) -> list[Letter]:
                 for item in span["chars"]:
                     if item.get("synthetic"):
                         continue
-                    box = fitz.Rect(item["bbox"])
-                    height = box.height / reach if upright and reach > 0.1 else span["size"]
-                    letters.append(Letter(item["c"], box, tuple(item["origin"]), span["size"], height, span["font"], span["color"], upright, counter))
+                    area = tuple(item["bbox"])
+                    height = (area[3] - area[1]) / reach if upright and reach > 0.1 else span["size"]
+                    letters.append(Letter(item["c"], area, tuple(item["origin"]), span["size"], height, span["font"], span["color"], upright, counter))
     return letters
 
 
@@ -238,6 +244,7 @@ class PageTextEditor:
         originals = font_catalog(source[source_index]) if source is not None else []
         self.fonts = {xref: copies[key] for xref, _, key in originals if key in copies}
         self.font_names = {xref: name for xref, name, _ in originals}
+        self.placed: dict[int, tuple[fitz.Rect, float]] = {}  # Final area and size of each text, by the identity of its edit.
         self.scratch: fitz.Document | None = None
         self.picture: Any = None  # The page after the last text was written.
 
@@ -249,6 +256,8 @@ class PageTextEditor:
 
     def remove(self, items: list[dict[str, Any]], hidden: bool = False) -> None:
         """Take the original letters of these edits out of the page, and nothing else."""
+        if not items:
+            return
         page = self.page
         letters = _read_letters(page)
         chosen: set[int] = set()
@@ -258,9 +267,9 @@ class PageTextEditor:
             areas = [_bounds_rect(bounds) for bounds in payload.get("original_bounds") or [item.get("bounds")]]
             own = {index for area in areas for index in self._letters_in(letters, area)}
             if payload.get("original_bounds") and str(payload.get("original_text", "")).strip() and not own:
-                raise ValueError(f"No se encontró en la página {page.number + 1} el texto original que se quiere modificar. Puede pertenecer a una anotación o a un campo de formulario.")
+                raise ValueError(f"No se encontró en la página {page_number(page)} el texto original que se quiere modificar. Puede pertenecer a una anotación o a un campo de formulario.")
             if str(payload.get("text", "")).strip() and any(not letters[index].upright for index in own) and not hidden:
-                raise ValueError(f"No se puede modificar «{self._sample(letters, own)}» en la página {page.number + 1}: {DIRECTION_REASON}. Sí se puede eliminar.")
+                raise ValueError(f"No se puede modificar «{self._sample(letters, own)}» en la página {page_number(page)}: {DIRECTION_REASON}. Sí se puede eliminar.")
             self.pending[id(item)] = areas
             owned.append((item, own))
             chosen |= own
@@ -287,13 +296,14 @@ class PageTextEditor:
     def _letters_in(letters: list[Letter], area: fitz.Rect) -> set[int]:
         """Letters of the span with that box. A box drawn by hand takes the letters whose centre is inside."""
         exact, inside = set(), set()
+        left, top, right, bottom = area.x0 - 0.5, area.y0, area.x1 + 0.5, area.y1
         for index, letter in enumerate(letters):
-            center = (letter.box.tl + letter.box.br) / 2
-            if not area.x0 - 0.5 <= center.x <= area.x1 + 0.5:
+            x0, y0, x1, y1 = letter.area
+            if not left <= (x0 + x1) / 2 <= right:
                 continue
-            if abs(letter.box.y0 - area.y0) <= 0.75 and abs(letter.box.y1 - area.y1) <= 0.75:
+            if abs(y0 - top) <= 0.75 and abs(y1 - bottom) <= 0.75:
                 exact.add(index)
-            elif area.y0 <= center.y <= area.y1:
+            elif top <= (y0 + y1) / 2 <= bottom:
                 inside.add(index)
         return exact or inside
 
@@ -344,7 +354,7 @@ class PageTextEditor:
             found = next(((point, share) for point, share in points if clear(fitz.Rect(point.x - 0.03, point.y - 0.01, point.x + 0.03, point.y + 0.01))), None)
             if found is None:
                 raise ValueError(
-                    f"No se puede modificar «{self._sample(letters, set(chosen))}» en la página {self.page.number + 1}: otro texto ocupa exactamente el mismo lugar y también se borraría."
+                    f"No se puede modificar «{self._sample(letters, set(chosen))}» en la página {page_number(self.page)}: otro texto ocupa exactamente el mismo lugar y también se borraría."
                 )
             point, share = found
             mark = fitz.Rect(point.x - 0.03, point.y - 0.01, point.x + 0.03, point.y + 0.01)
@@ -375,10 +385,10 @@ class PageTextEditor:
         lost = [entry for entry in _difference(before, _painted(self.page)) if not places.near(entry[1:3])]
         if lost:
             text = "".join(entry[0] for entry in lost)[:40]
-            raise RuntimeError(f"Se detuvo la exportación: al cambiar un texto de la página {self.page.number + 1} se perdería otro que no se tocó («{text}»). El original no cambió.")
+            raise RuntimeError(f"Se detuvo la exportación: al cambiar un texto de la página {page_number(self.page)} se perdería otro que no se tocó («{text}»). El original no cambió.")
         left = [letter for letter in _read_letters(self.page) if letter.text.strip() and any(found.text == letter.text for *_, found in places.near(letter.origin, 0.1))]
         if left:
-            raise RuntimeError(f"Se detuvo la exportación: no se pudo quitar todo el texto original de la página {self.page.number + 1}. El original no cambió.")
+            raise RuntimeError(f"Se detuvo la exportación: no se pudo quitar todo el texto original de la página {page_number(self.page)}. El original no cambió.")
         image, zoom = picture
         after, _ = self._picture()
         changes = ImageChops.difference(image, after).convert("L")
@@ -388,7 +398,7 @@ class PageTextEditor:
             box = ((letter.box + (-margin, -margin * 0.5, margin, margin * 0.5)) * self.page.rotation_matrix).normalize() * fitz.Matrix(zoom, zoom)
             draw.rectangle((box.x0, box.y0, box.x1, box.y1), fill=0)
         if sum(changes.histogram()[72:]) > 6:
-            raise RuntimeError(f"Se detuvo la exportación: al quitar un texto de la página {self.page.number + 1} cambiaría otra parte de la página que no se tocó. El original no cambió.")
+            raise RuntimeError(f"Se detuvo la exportación: al quitar un texto de la página {page_number(self.page)} cambiaría otra parte de la página que no se tocó. El original no cambió.")
 
     # -- Describing the original ----------------------------------------------------------------
 
@@ -431,6 +441,7 @@ class PageTextEditor:
         """Slant of letters that are upright fonts leaned by the document."""
         wanted = {(round(x * 10), round(y * 10)): (x, y) for x, y in origins}
         result: dict[tuple[float, float], float] = {}
+        first, last = min(y for _, y in origins) - 1, max(y for _, y in origins) + 1
         try:
             # The blocks point into the text page without keeping it alive, so it needs a name of its own:
             # iterating over a temporary one reads freed memory and can crash the process.
@@ -439,6 +450,8 @@ class PageTextEditor:
                 if block.m_internal.type != 0:
                     continue
                 for line in block:
+                    if line.m_internal.bbox.y1 < first or line.m_internal.bbox.y0 > last:
+                        continue
                     for letter in line:
                         data = letter.m_internal
                         key = (round(data.origin.x * 10), round(data.origin.y * 10))
@@ -664,7 +677,7 @@ class PageTextEditor:
         return gap if same_line and 0.02 < abs(gap) and -0.3 < gap < 3 else 0.0
 
     def _warn(self, item: dict[str, Any], code: str, message: str, **details: Any) -> None:
-        self.warnings.append(make_warning(self.page.number + 1, item.get("id"), code, message, **details))
+        self.warnings.append(make_warning(page_number(self.page), item.get("id"), code, message, **details))
 
     # -- Writing --------------------------------------------------------------------------------
 
@@ -813,6 +826,7 @@ class PageTextEditor:
         elif original_lines and len(lines) > len(original_lines):
             self._warn(item, "text_expanded", f"El texto nuevo ocupa {len(lines)} líneas y antes ocupaba {len(original_lines)}.", lines=len(lines))
 
+        self._remember_place(item, lines, positions(len(lines), scale), left, width, alignment, scale, resized, largest)
         before = _painted(self.page)
         picture = self.picture or self._picture()[0]
         content = self._content(lines, positions(len(lines), scale), left, width, alignment, scale, opacity)
@@ -821,7 +835,7 @@ class PageTextEditor:
         fitz.TOOLS._insert_contents(self.page, content.encode("ascii"), 1)
         after = _painted(self.page)
         if _difference(before, after):
-            raise RuntimeError(f"Se detuvo la exportación: al escribir un texto en la página {self.page.number + 1} cambiaría otro que no se tocó. El original no cambió.")
+            raise RuntimeError(f"Se detuvo la exportación: al escribir un texto en la página {page_number(self.page)} cambiaría otro que no se tocó. El original no cambió.")
         self.picture = self._picture()[0]
         if picture.tobytes() == self.picture.tobytes() and any(not glyph.look.hidden and glyph.look.opacity * opacity > 0 for glyph in glyphs):
             self._warn(item, "text_not_visible", "El texto nuevo no se distingue en la página. Puede tener el mismo color que el fondo.")
@@ -830,6 +844,22 @@ class PageTextEditor:
         if set(expected) - set(written) - set(LIGATURES):
             unreadable = "".join(sorted(set(expected) - set(written)))
             self._warn(item, "text_not_searchable", f"El texto se ve bien, pero al buscar o copiar pueden fallar estos caracteres: «{unreadable}».", characters=unreadable)
+
+    def _remember_place(self, item: dict[str, Any], lines: list[list[Glyph]], baselines: list[float], left: float, width: float, alignment: str, scale: float, resized: float, size: float) -> None:
+        """Area of the written text, with the same room above and below its lines as the original one."""
+        payload = item.get("payload") or {}
+        boxes = [_bounds_rect(bounds) for bounds in payload.get("original_bounds") or []]
+        original = _line_positions(payload.get("original_runs"))
+        above, below = size * 0.95, size * 0.25
+        if boxes and original:
+            above, below = ((original[0] - min(box.y0 for box in boxes)) * resized * scale, (max(box.y1 for box in boxes) - original[-1]) * resized * scale)
+        widths = [_width(line, scale) for line in lines]
+        full = alignment == "justify" and len(lines) > 1
+        starts = [left + ((width - value) if alignment == "right" else (width - value) / 2 if alignment == "center" else 0.0) for value in widths]
+        area = fitz.Rect(min(starts), baselines[0] - above, left + width if full else max(start + value for start, value in zip(starts, widths)), baselines[-1] + below)
+        if id(item) in self.placed:
+            area |= self.placed[id(item)][0]  # The other copies of a text with a shadow.
+        self.placed[id(item)] = area, round(size * scale, 2)
 
     @staticmethod
     def _keep_word_spacing(glyphs: list[Glyph], width: float) -> None:
