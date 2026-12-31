@@ -7,7 +7,6 @@ import bisect
 import hashlib
 import html
 import io
-import math
 import os
 import re
 import secrets
@@ -19,6 +18,8 @@ try:
     import pymupdf as fitz
 except ImportError:  # pragma: no cover - compatibility with older PyMuPDF
     import fitz  # type: ignore[no-redef]
+
+from .pdf_image_edit import ImageEditor, ImageInspector, expand_scope, is_unchanged as is_unchanged_image
 
 if TYPE_CHECKING:
     from ..core.models import CancellationToken
@@ -101,7 +102,7 @@ def _is_unchanged_edit(item: dict[str, Any]) -> bool:
     payload = item.get("payload") or {}
     item_type = item.get("type")
     if item_type == "edit_image":
-        return payload.get("action", "move") == "move" and _same_rect(_rect(item), _rect({"bounds": payload["original_bounds"]}))
+        return is_unchanged_image(item)
     if item_type == "edit_annotation":
         return payload.get("action", "update") == "update" and "text" not in payload and "color" not in payload
     if item_type not in {"edit_text", "replace_text"} or "original_text" not in payload:
@@ -298,9 +299,11 @@ class PDFEditorProcessor:
             image_count = 0
             text_block_count = 0
             font_cache: dict[int, fitz.Font | None] = {}
+            images = ImageInspector(document)
             for page_index, page in enumerate(document):
                 text_blocks: list[dict[str, Any]] = []
-                image_blocks: list[dict[str, Any]] = []
+                image_blocks = images.describe(page)
+                image_count += len(image_blocks)
                 extracted = page.get_text("dict")
                 # Table borders can separate paragraphs even when their line spacing is ordinary.
                 horizontal_rules: list[tuple[float, float, float]] = []
@@ -403,12 +406,8 @@ class PDFEditorProcessor:
                 current_paragraph_id: int | None = None
                 previous_line_bbox: tuple[float, float, float, float] | None = None
                 previous_font_size = 11.0
-                for block_index, block in enumerate(extracted.get("blocks", [])):
+                for block in extracted.get("blocks", []):
                     if block.get("type") == 1:
-                        image_count += 1
-                        x0, y0, x1, y1 = block.get("bbox", (0, 0, 0, 0))
-                        if x1 > x0 and y1 > y0:
-                            image_blocks.append({"id": f"image-{block_index}", "bounds": {"x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0}})
                         current_paragraph_id = None
                         previous_line_bbox = None
                         continue
@@ -510,6 +509,7 @@ class PDFEditorProcessor:
                     }
                 )
 
+            images.count_occurrences()
             catalog = document.pdf_catalog()
             acroform_kind, acroform_value = document.xref_get_key(catalog, "AcroForm")
             has_xfa = False
@@ -618,6 +618,7 @@ class PDFEditorProcessor:
                     "signature": {**signature_result, "incremental": True},
                 }
             result_document = fitz.open()
+            images = ImageEditor(result_document)
             page_specs = list(manifest.get("pages") or [])
             if not page_specs:
                 page_specs = [
@@ -639,8 +640,7 @@ class PDFEditorProcessor:
                     width = float(page_spec.get("width", 595))
                     height = float(page_spec.get("height", 842))
                     page = result_document.new_page(width=width, height=height)
-                    image_path = self._required_asset(page_spec.get("asset_path"), "imagen de pagina")
-                    page.insert_image(page.rect, filename=str(image_path), keep_proportion=True)
+                    images.insert(page, page.rect, self._required_asset(page_spec.get("asset_path"), "imagen de pagina"))
                 else:
                     source_path = Path(str(page_spec.get("source_path") or input_path)).resolve()
                     source_document = sources.get(source_path)
@@ -682,7 +682,14 @@ class PDFEditorProcessor:
             objects = sorted(manifest.get("objects") or [], key=lambda item: int(item.get("z_index", 0)))
             page_index_by_id = {str(spec.get("id")): index for index, spec in enumerate(page_specs)}
             objects_by_page: dict[int, list[dict[str, Any]]] = {}
-            for item in objects:
+
+            def origin(page_id: str) -> tuple[fitz.Document, int] | None:
+                spec = page_specs[page_index_by_id[page_id]] if page_id in page_index_by_id else {"kind": "blank"}
+                if str(spec.get("kind", "source")) != "source":
+                    return None
+                return sources[Path(str(spec.get("source_path") or input_path)).resolve()], int(spec.get("source_index", 0))
+
+            for item in expand_scope(objects, page_specs, origin):
                 page_index = page_index_by_id.get(str(item.get("page_id")))
                 if page_index is None:
                     continue
@@ -701,7 +708,8 @@ class PDFEditorProcessor:
                 allow_fallback = bool((manifest.get("export_options") or {}).get("allow_font_fallback"))
 
                 # Images first: locating them relies on the page's original content stream.
-                moved_images = self._remove_edited_images(page, [item for item in changed if item.get("type") == "edit_image"])
+                images.apply(page, [item for item in changed if item.get("type") == "edit_image"])
+                changed = [item for item in changed if item.get("type") != "edit_image"]
                 text_edits = [item for item in changed if item.get("type") in {"edit_text", "replace_text"}]
                 edited_areas = [_page_rect(page, {"bounds": bounds}) for item in text_edits for bounds in (item.get("payload") or {}).get("original_bounds") or [item.get("bounds")]]
                 scanned_areas = _scanned_text_areas(page, edited_areas)
@@ -722,7 +730,7 @@ class PDFEditorProcessor:
 
                 # Edited originals are written back before any redaction runs. Otherwise a redaction
                 # drawn over an edited paragraph would leave the rewritten text readable below it.
-                pending_edits = sum(item.get("type") in {"edit_text", "replace_text", "edit_image"} for item in changed)
+                pending_edits = sum(item.get("type") in {"edit_text", "replace_text"} for item in changed)
                 redactions: list[dict[str, Any]] = []
                 for item in changed:
                     item_type = str(item.get("type", ""))
@@ -732,15 +740,16 @@ class PDFEditorProcessor:
                     if redactions and not pending_edits:
                         self._apply_true_redactions(page, redactions)
                         redactions = []
-                    if item_type == "edit_image":
-                        self._insert_edited_image(page, item, moved_images.get(id(item)))
+                    if item_type in {"image", "signature_visual"}:
+                        self._insert_image(images, page, item)
                     else:
                         self._apply_object(page, item, sources.get(source_path), allow_fallback)
-                    pending_edits -= item_type in {"edit_text", "replace_text", "edit_image"}
+                    pending_edits -= item_type in {"edit_text", "replace_text"}
                 if redactions:
                     self._apply_true_redactions(page, redactions)
                 self._report(progress_callback, 25 + int(45 * (page_index + 1) / max(1, result_document.page_count)))
 
+            images.finish()
             # Object coordinates refer to the uncropped page, so the crop goes after them and
             # before headers and footers, which belong to the visible area.
             for page_index, page_spec in enumerate(page_specs):
@@ -804,6 +813,7 @@ class PDFEditorProcessor:
                 "signed": bool(signature_result),
                 "signature": signature_result,
                 "encrypted": bool(encryption),
+                "warnings": images.warnings,
             }
         finally:
             if result_document is not None:
@@ -853,119 +863,12 @@ class PDFEditorProcessor:
             page.add_redact_annot(rect, fill=_hex_color((item.get("style") or {}).get("fill"), (1, 1, 1)), cross_out=False)
         page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS, graphics=graphics)
 
-    @staticmethod
-    def _extract_placed_image(document: fitz.Document, info: dict[str, Any]) -> bytes:
-        """Return the image as it looks on the page, with its mask, rotation and mirroring applied."""
-        from PIL import Image
-
-        xref = int(info["xref"])
-        pixmap = fitz.Pixmap(document, xref)
-        if pixmap.colorspace is None or pixmap.colorspace.n != 3:
-            pixmap = fitz.Pixmap(fitz.csRGB, pixmap)
-        mask_kind, mask = document.xref_get_key(xref, "SMask")
-        if mask_kind == "xref":
-            if pixmap.alpha:
-                pixmap = fitz.Pixmap(pixmap, 0)
-            mask_pixmap = fitz.Pixmap(document, int(mask.split()[0]))
-            if (mask_pixmap.width, mask_pixmap.height) == (pixmap.width, pixmap.height):
-                pixmap = fitz.Pixmap(pixmap, mask_pixmap)
-        matrix = fitz.Matrix(info["transform"])
-        if matrix.a > 0 and matrix.d > 0 and abs(matrix.b) < 0.01 and abs(matrix.c) < 0.01:
-            return pixmap.tobytes("png")
-        box = fitz.Rect(info["bbox"])
-        scale = max(pixmap.width / max(1.0, math.hypot(matrix.a, matrix.b)), pixmap.height / max(1.0, math.hypot(matrix.c, matrix.d)))
-        scale = min(scale, 6000 / max(box.width, box.height))
-        size = (max(1, round(box.width * scale)), max(1, round(box.height * scale)))
-        # Output pixel -> page point -> unit square -> source pixel.
-        inverse = fitz.Matrix(box.width / size[0], 0, 0, box.height / size[1], box.x0, box.y0) * ~matrix * fitz.Matrix(pixmap.width, pixmap.height)
-        with Image.open(io.BytesIO(pixmap.tobytes("png"))) as source:
-            placed = source.convert("RGBA").transform(
-                size, Image.Transform.AFFINE,
-                (inverse.a, inverse.c, inverse.e, inverse.b, inverse.d, inverse.f), Image.Resampling.BICUBIC,
-            )
-        buffer = io.BytesIO()
-        placed.save(buffer, format="PNG")
-        return buffer.getvalue()
-
-    def _remove_edited_images(self, page: fitz.Page, items: list[dict[str, Any]]) -> dict[int, bytes]:
-        """Remove the selected image instances from the page and return the ones that only move."""
-        extracted: dict[int, bytes] = {}
-        if not items:
-            return extracted
-        document = page.parent
-        page.clean_contents()
-        placed = page.get_image_info(xrefs=True)
-        resources = page.get_images(full=True)
-        names = {int(entry[0]): str(entry[7]) for entry in resources if int(entry[9]) == 0}
-        stream_edits: dict[str, set[int]] = {}
-        by_area: list[fitz.Rect] = []
-        for item in items:
-            payload = item.get("payload") or {}
-            original = _rect({"bounds": payload["original_bounds"]})
-            match = next((index for index, info in enumerate(placed) if _same_rect(fitz.Rect(info["bbox"]), original, 1.5)), None)
-            if match is None:
-                raise ValueError("No se encontró la imagen original que se quiere modificar.")
-            info = placed[match]
-            action = str(payload.get("action", "move"))
-            if action == "replace":
-                self._required_asset(payload.get("path"), "la imagen")
-            elif action == "move":
-                if not info["xref"]:
-                    raise ValueError("Esta imagen está incrustada en la página y no se puede mover. Puedes reemplazarla o eliminarla.")
-                extracted[id(item)] = self._extract_placed_image(document, info)
-            elif action != "delete":
-                raise ValueError(f"Acción de imagen no compatible: {action}")
-            name = names.get(int(info["xref"]))
-            drawn = [index for index, other in enumerate(placed) if other["xref"] == info["xref"]]
-            if name and page.read_contents().count(f"/{name} Do".encode()) == len(drawn):
-                stream_edits.setdefault(name, set()).add(drawn.index(match))
-            else:
-                by_area.append(original)
-        if stream_edits:
-            content = page.read_contents()
-            for name, occurrences in stream_edits.items():
-                counter = iter(range(content.count(f"/{name} Do".encode())))
-                content = re.sub(rb"/" + re.escape(name.encode()) + rb" Do\b", lambda found: b"" if next(counter) in occurrences else found.group(), content)
-            document.update_stream(page.get_contents()[0], content)
-            page.clean_contents()
-        for rect in by_area:
-            # Images nested in form objects or inline in the stream have no removable name.
-            page.add_redact_annot(rect + (0.5, 0.5, -0.5, -0.5), fill=None, cross_out=False)
-        if by_area:
-            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_REMOVE, graphics=fitz.PDF_REDACT_LINE_ART_NONE, text=fitz.PDF_REDACT_TEXT_NONE)
-        return extracted
-
-    def _insert_edited_image(self, page: fitz.Page, item: dict[str, Any], original: bytes | None) -> None:
+    def _insert_image(self, images: ImageEditor, page: fitz.Page, item: dict[str, Any]) -> None:
         payload = item.get("payload") or {}
-        action = str(payload.get("action", "move"))
-        if action == "replace":
-            page.insert_image(_page_rect(page, item), filename=str(payload["path"]), keep_proportion=bool(payload.get("keep_proportion", True)))
-        elif action == "move" and original is not None:
-            page.insert_image(_page_rect(page, item), stream=original, keep_proportion=False)
-
-    @staticmethod
-    def _insert_rotated_image(page: fitz.Page, rect: fitz.Rect, path: Path, angle: float, keep_proportion: bool) -> None:
-        """Rotate clockwise around the centre of the box, as the editor preview does."""
-        from PIL import Image, ImageOps
-
-        with Image.open(path) as source:
-            image = ImageOps.exif_transpose(source).convert("RGBA")
-        width, height = rect.width, rect.height
-        if keep_proportion:
-            factor = min(width / image.width, height / image.height)
-            width, height = image.width * factor, image.height * factor
-        else:
-            image = image.resize((image.width, max(1, round(image.width * height / width))))
-        rotated = image.rotate(-angle, expand=True, resample=Image.Resampling.BICUBIC)
-        radians = math.radians(angle)
-        half_width = (width * abs(math.cos(radians)) + height * abs(math.sin(radians))) / 2
-        half_height = (width * abs(math.sin(radians)) + height * abs(math.cos(radians))) / 2
-        center = (rect.tl + rect.br) / 2
-        buffer = io.BytesIO()
-        rotated.save(buffer, format="PNG")
-        page.insert_image(
-            fitz.Rect(center.x - half_width, center.y - half_height, center.x + half_width, center.y + half_height),
-            stream=buffer.getvalue(), keep_proportion=False,
+        images.insert(
+            page, _page_rect(page, item), self._required_asset(payload.get("path"), "la imagen"), angle=float(item.get("rotation") or 0),
+            fit=str(payload.get("fit") or ("fit" if payload.get("keep_proportion", True) else "stretch")),
+            opacity=min(1.0, max(0.0, float((item.get("style") or {}).get("opacity", 1)))), upright=bool(payload.get("upright", True)),
         )
 
     def _apply_object(self, page: fitz.Page, item: dict[str, Any], font_source: fitz.Document | None = None, allow_font_fallback: bool = False) -> None:
@@ -1053,15 +956,6 @@ class PDFEditorProcessor:
                     result = write(fitz.Rect(rect.x0, rect.y0, rect.x1, max(rect.y1, page.cropbox.height)), font_size)
             if result < 0:
                 raise ValueError(f"El texto «{text[:40]}» no cabe en su cuadro. Amplía el cuadro o reduce la fuente.")
-            return
-
-        if item_type in {"image", "signature_visual"}:
-            image_path = self._required_asset(payload.get("path"), "la imagen")
-            keep_proportion = bool(payload.get("keep_proportion", True))
-            if angle:
-                self._insert_rotated_image(page, rect, image_path, angle, keep_proportion)
-            else:
-                page.insert_image(rect, filename=str(image_path), keep_proportion=keep_proportion, overlay=True)
             return
 
         if item_type in {"highlight", "underline", "strikeout"}:
