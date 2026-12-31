@@ -592,6 +592,45 @@ class ImageEditTests(unittest.TestCase):
 
     # -------- agents
 
+    def test_the_editor_crops_the_side_that_the_handle_was_on(self):
+        """The same cases as frontend/src/editor/imageEdits.test.ts: each one cuts the left half of the box before turning it."""
+        path = self.root / "plain.png"
+        path.write_bytes(_encoded(Image.new("RGB", (120, 60), "blue")))
+        box, center = (50, 140, 170, 200), (110, 170)
+        cases = ((0, 0, False, "left"), (0, 0, True, "left"), (90, 0, False, "top"), (180, 0, False, "right"), (270, 0, True, "bottom"), (30, 0, False, "left"),
+                 (0, 90, False, "left"), (90, 90, False, "top"), (90, 90, True, "top"), (180, 270, True, "right"))
+        for rotation, page_rotation, flip_x, side in cases:
+            self.document = pymupdf.open()
+            self.source = self.root / f"handle-{rotation}-{page_rotation}-{flip_x}.pdf"
+            self.page("q 120 0 0 60 50 200 cm /A Do Q", {"A": self.image(Image.new("RGB", (120, 60), "lime"))}).set_rotation(page_rotation)
+            block, = self.save()["pages"][0]["image_blocks"]
+            payload = {"fit": "stretch", "keep_proportion": False, "flip_x": flip_x, "crop": {"left": 0, "top": 0, "right": 0, "bottom": 0, side: 0.5}}
+            changes = {"new": (self.change(block, action="delete"), self.new_image(path, box, rotation, **payload)),
+                       "replaced": (self.change(block, box, action="replace", path=str(path), rotation=rotation, **payload),)}
+            for name, objects in changes.items():
+                with self.subTest(name, rotation=rotation, page_rotation=page_rotation, flip_x=flip_x):
+                    document = self.export(*objects)
+                    document[0].set_rotation(0)
+                    picture = self.render(document)
+                    angle = math.radians(rotation)
+                    cut, kept = ((center[0] + x * math.cos(angle), center[1] + x * math.sin(angle)) for x in (-30, 30))
+                    self.assertEqual((picture.getpixel(tuple(map(int, cut))), picture.getpixel(tuple(map(int, kept)))), (WHITE, BLUE))
+
+    def test_every_change_of_the_editor_at_once(self):
+        """Payload of the interface for all the appearances: cropped, flipped, turned and faded."""
+        xref = self.image(Image.new("RGB", (120, 60), "blue"))
+        for _ in range(2):
+            self.page("q 120 0 0 60 50 200 cm /A Do Q", {"A": xref})
+        block = self.save()["pages"][0]["image_blocks"][0]
+        document = self.export(self.change(block, rotation=90, flip_x=True, opacity=0.5, scope="all", crop={"left": 0.5, "top": 0, "right": 0, "bottom": 0}))
+        for page in range(2):
+            picture = self.render(document, page)
+            # The left of the original goes to the right with the flip, and down with the turn.
+            self.assertEqual(picture.getpixel((110, 195)), WHITE)
+            red, green, blue = picture.getpixel((110, 145))
+            self.assertTrue(abs(red - 128) < 4 and abs(green - 128) < 4 and blue > 250, (red, green, blue))
+        self.assertEqual({image[2] for page in document for image in page.get_images()}, {60})
+
     def test_an_image_is_not_moved_when_the_page_code_is_ambiguous(self):
         image = self.image()
         self.page("0 0 150 400 re W n Q q 120 0 0 60 20 200 cm /A Do Q", {"A": image})
