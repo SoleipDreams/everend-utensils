@@ -26,7 +26,7 @@ FINAL_STATES = {"completed", "failed", "cancelled", "interrupted"}
 READ_ONLY_TOOLS = {"list_approved_folders", "list_approved_files", "list_jobs", "get_job", "wait_for_job", "inspect_pdf", "run_review_signatures"}
 
 # Lo que un trabajo cuenta de cada archivo, además de sus resultados.
-_DETAIL_KEYS = ("note", "edits", "warnings", "removed_signatures", "signatures", "empty_signature_fields")
+_DETAIL_KEYS = ("note", "edits", "warnings", "warning_details", "removed_signatures", "signatures", "empty_signature_fields")
 
 MANAGEMENT_TOOLS = (
     {

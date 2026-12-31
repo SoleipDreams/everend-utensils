@@ -18,6 +18,8 @@ import fitz
 from .pdf_editor_processor import PDFEditorProcessor
 from .pdf_processor import PDFProcessor
 from .pdf_signature import empty_signature_fields, inspect_signatures
+from .pdf_text_edit import make_warning
+from .pdf_text_fonts import LIGATURES
 
 
 _TEXT = {"type": "string", "minLength": 1}
@@ -181,7 +183,7 @@ class PDFEditScript:
         redactions = [entry for entry in numbered if entry[1]["action"] == "redact"]
         others = [entry for entry in numbered if entry[1]["action"] != "redact"]
         report: list[dict[str, Any]] = []
-        warnings: list[str] = []
+        warnings: list[dict[str, Any]] = []
         removed: list[dict[str, Any]] = []
         PDFProcessor._open(source).close()  # error claro si está protegido
 
@@ -196,14 +198,22 @@ class PDFEditScript:
                 manifest = self._compile(current, stage, report, warnings)
                 result = PDFEditorProcessor().export(current, target, manifest, progress_callback=progress_callback, cancellation_token=cancellation_token)
                 removed.extend(result.get("removed_signatures") or [])
-                warnings.extend(result.get("warnings") or [])
+                for warning in result.get("warning_details", []):
+                    # El motor numera las páginas del resultado; aquí siempre se habla del original.
+                    page = manifest["pages"][warning["page"] - 1]["source_index"] + 1 if warning.get("page") else None
+                    warnings.append({**warning, "page": page})
                 if position == 0:
                     self._verify_redactions(target, stage, warnings)
                 current = target
-        return {"edits": sorted(report, key=lambda item: item["edit"]), "warnings": warnings, **({"removed_signatures": removed} if removed else {})}
+        return {
+            "edits": sorted(report, key=lambda item: item["edit"]),
+            "warnings": [f"Página {item['page']}: {item['message']}" if item["page"] else item["message"] for item in warnings],
+            "warning_details": warnings,
+            **({"removed_signatures": removed} if removed else {}),
+        }
 
     @staticmethod
-    def _verify_redactions(path: Path, stage: list[tuple[int, dict[str, Any]]], warnings: list[str]) -> None:
+    def _verify_redactions(path: Path, stage: list[tuple[int, dict[str, Any]]], warnings: list[dict[str, Any]]) -> None:
         with fitz.open(str(path)) as document:
             hidden = " ".join([*(str(value or "") for value in (document.metadata or {}).values()), *(str(entry[1]) for entry in document.get_toc())]).casefold()
             for number, edit in stage:
@@ -213,7 +223,7 @@ class PDFEditScript:
                 if any(document[index].search_for(edit["find"]) for index in pages):
                     raise RuntimeError(f"Edición {number} (redact): el texto sigue presente tras la censura. No se generó un resultado seguro.")
                 if edit["find"].casefold() in hidden:
-                    warnings.append(f"Edición {number} (redact): el texto también aparece en los metadatos o marcadores del PDF.")
+                    warnings.append(make_warning(None, None, "text_in_metadata", f"Edición {number} (redact): el texto también aparece en los metadatos o marcadores del PDF.", edit=number))
 
     @staticmethod
     def _pages(edit: dict[str, Any], total: int) -> list[int]:
@@ -227,7 +237,7 @@ class PDFEditScript:
         source: Path,
         stage: list[tuple[int, dict[str, Any]]],
         report: list[dict[str, Any]],
-        warnings: list[str],
+        warnings: list[dict[str, Any]],
     ) -> dict[str, Any]:
         inspection = PDFEditorProcessor().inspect(source)
         total = inspection["page_count"]
@@ -251,10 +261,16 @@ class PDFEditScript:
                     targets = self._pages(edit, total)
                 except ValueError as exc:
                     raise ValueError(f"{where}: {exc}") from exc
-                matches = 1
+                matches, blocked = 1, False
 
                 if action == "replace_text":
-                    matches = sum(self._replace(inspection["pages"][index], index, edit, paragraphs) for index in targets)
+                    matches = 0
+                    for index in targets:
+                        found, locked = self._replace(inspection["pages"][index], index, edit, paragraphs)
+                        matches += found
+                        if locked:
+                            warnings.append(make_warning(index + 1, None, "text_locked", f"{where}: no se cambió «{edit['find']}» en {len(locked)} {'lugar' if len(locked) == 1 else 'lugares'}, porque {locked[0]}.", edit=number, matches=len(locked)))
+                            blocked = True
                 elif action in {"highlight", "underline", "strikeout", "redact", "add_link"}:
                     kind = {"redact": "redaction", "add_link": "link"}.get(action, action)
                     if "find" in edit:
@@ -314,8 +330,8 @@ class PDFEditScript:
                     operations.update({key: edit[key] for key in ("watermark", "header", "footer", "page_numbers") if key in edit})
                     operations.setdefault("metadata", {}).update({key: edit[key] for key in ("title", "author", "subject") if key in edit})
                 report.append({"edit": number, "action": action, "matches": matches})
-                if not matches:
-                    warnings.append(f"{where}: no se encontró «{edit.get('find', '')}» y no cambió nada.")
+                if not matches and not blocked:
+                    warnings.append(make_warning(None, None, "not_found", f"{where}: no se encontró «{edit.get('find', '')}» y no cambió nada.", edit=number))
 
         if not order:
             raise ValueError("Las ediciones eliminarían todas las páginas del PDF.")
@@ -363,7 +379,8 @@ class PDFEditScript:
         line = 0
         previous: Optional[dict[str, Any]] = None
         for block in blocks:
-            text = block["text"]
+            # Las letras unidas se separan para poder encontrarlas.
+            text = "".join(LIGATURES.get(character, character) for character in block["text"])
             joined = False
             if previous is not None and abs(block["origin"][1] - previous["origin"][1]) > block["size"] * 0.5:
                 line += 1
@@ -374,15 +391,22 @@ class PDFEditScript:
             previous = block
         return runs
 
-    def _replace(self, page: dict[str, Any], index: int, edit: dict[str, Any], paragraphs: dict[tuple[int, int], list[dict[str, Any]]]) -> int:
+    def _replace(self, page: dict[str, Any], index: int, edit: dict[str, Any], paragraphs: dict[tuple[int, int], list[dict[str, Any]]]) -> tuple[int, list[str]]:
+        """Devuelve cuántas veces se cambió el texto y los motivos por los que otras coincidencias quedaron igual."""
         words = [re.escape(word) for word in edit["find"].split()]
         pattern = re.compile(r"\s+".join(words), 0 if edit.get("match_case", True) else re.IGNORECASE)
         count = 0
+        locked: list[str] = []
         for paragraph in dict.fromkeys(block["paragraph_id"] for block in page["text_blocks"]):
             key = (index, paragraph)
-            runs = paragraphs.get(key) or self._runs(self._paragraph_blocks(page, paragraph))
+            blocks = self._paragraph_blocks(page, paragraph)
+            runs = paragraphs.get(key) or self._runs(blocks)
             hits = list(pattern.finditer("".join(run["text"] for run in runs)))
             if not hits:
+                continue
+            reason = next((block["locked_reason"] for block in blocks if block.get("locked_reason")), None)
+            if reason:
+                locked.extend([reason] * len(hits))
                 continue
             count += len(hits)
             for hit in reversed(hits):
@@ -400,7 +424,7 @@ class PDFEditScript:
                     inserted = True
                 runs = updated
             paragraphs[key] = runs
-        return count
+        return count, locked
 
     def _add_paragraph(self, page: dict[str, Any], paragraph: int, runs: list[dict[str, Any]], index: int, add: Callable[..., None]) -> None:
         blocks = self._paragraph_blocks(page, paragraph)

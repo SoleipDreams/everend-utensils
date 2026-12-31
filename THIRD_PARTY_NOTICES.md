@@ -6,6 +6,7 @@ PDF-related components included by the desktop distribution:
 
 - PyMuPDF / MuPDF - GNU AGPL v3 or a separate Artifex commercial license.
 - pyHanko - MIT license.
+- fontTools - MIT license.
 - pypdf - BSD-3-Clause license.
 - ReportLab - BSD license.
 - PDF.js - Apache License 2.0.

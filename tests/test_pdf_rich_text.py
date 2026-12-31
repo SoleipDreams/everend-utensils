@@ -195,8 +195,9 @@ class RichPdfTextTests(unittest.TestCase):
             self.assertAlmostEqual(span["bbox"][0], self.obj["bounds"]["x"], delta=2)
             self.assertAlmostEqual(span["bbox"][1], self.obj["bounds"]["y"], delta=2)
 
-    def test_substitution_requires_explicit_opt_in(self):
+    def test_substitution_can_be_forbidden(self):
         self.runs[0]["font_xref"] = None
+        self.manifest["export_options"]["allow_font_fallback"] = False
         output = self.root / "fallback.pdf"
         with self.assertRaisesRegex(ValueError, "Permitir fuente alternativa"):
             self.processor.export(self.source, output, self.manifest)
@@ -233,7 +234,7 @@ class RichPdfTextTests(unittest.TestCase):
             self.assertIn("Legacy change", result[0].get_text())
             self.assertNotIn("Regular", result[0].get_text())
 
-    def test_missing_glyph_in_embedded_subset_requires_opt_in(self):
+    def test_missing_glyph_in_embedded_subset_is_replaced_and_reported(self):
         from reportlab.pdfbase import pdfmetrics
         from reportlab.pdfbase.ttfonts import TTFont
         from reportlab.pdfgen.canvas import Canvas
@@ -253,13 +254,14 @@ class RichPdfTextTests(unittest.TestCase):
         run = {**span, "text": "ordinary Ж"}
         obj = {"id": "subset", "page_id": page["id"], "type": "edit_text", "bounds": {**span["bounds"], "width": 180, "height": 25}, "style": {},
                "payload": {"text": run["text"], "original_text": span["text"], "runs": [run], "original_runs": [span], "original_bounds": [span["bounds"]]}}
-        manifest = {"schema_version": 1, "source": {"path": str(source), "fingerprint": inspection["fingerprint"]}, "pages": [{**page, "kind": "source", "source_path": str(source)}], "objects": [obj], "document_operations": {}, "export_options": {}}
+        manifest = {"schema_version": 1, "source": {"path": str(source), "fingerprint": inspection["fingerprint"]}, "pages": [{**page, "kind": "source", "source_path": str(source)}], "objects": [obj], "document_operations": {}, "export_options": {"allow_font_fallback": False}}
         output = self.root / "subset-edited.pdf"
         with self.assertRaisesRegex(ValueError, "caracteres no disponibles"):
             self.processor.export(source, output, manifest)
         self.assertFalse(output.exists())
-        manifest["export_options"]["allow_font_fallback"] = True
-        self.processor.export(source, output, manifest)
+        manifest["export_options"] = {}
+        details = self.processor.export(source, output, manifest)["warning_details"]
+        self.assertEqual([(item["page"], item["object_id"], item["code"], item["characters"]) for item in details], [(1, "subset", "letters_substituted", "Ж")])
         with fitz.open(output) as result:
             self.assertIn("Ж", result[0].get_text())
 
