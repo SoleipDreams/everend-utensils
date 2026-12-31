@@ -17,6 +17,7 @@ import fitz
 
 from .pdf_editor_processor import PDFEditorProcessor
 from .pdf_processor import PDFProcessor
+from .pdf_signature import empty_signature_fields, inspect_signatures
 
 
 _TEXT = {"type": "string", "minLength": 1}
@@ -49,7 +50,7 @@ ACTIONS: dict[str, tuple[str, dict[str, Any], tuple[tuple[str, ...], ...]]] = {
         (("find",), ("page", "x", "y", "width", "height")),
     ),
     "add_image": (
-        "Inserta una imagen, por ejemplo una firma o un logotipo.",
+        "Inserta una imagen, por ejemplo un logotipo.",
         {**_AREA, "image_path": {**_TEXT, "description": "Ruta absoluta de la imagen, también en una carpeta aprobada."}},
         (("page", "x", "y", "width", "height", "image_path"),),
     ),
@@ -63,6 +64,11 @@ ACTIONS: dict[str, tuple[str, dict[str, Any], tuple[tuple[str, ...], ...]]] = {
         "Rellena campos existentes. Consulta sus nombres con inspect_pdf.",
         {"fields": {"type": "object", "description": "Pares nombre del campo: valor. Usa true o false en las casillas."}},
         (("fields",),),
+    ),
+    "add_signature_field": (
+        "Prepara un campo de firma vacío. No firma: una persona lo hace después, con su certificado, desde la aplicación.",
+        {**_AREA, "name": {**_TEXT, "description": "Nombre del campo, por ejemplo firma_cliente."}},
+        (("page", "x", "y", "width", "height"),),
     ),
     "rotate_pages": ("Gira páginas en sentido horario.", {"pages": _PAGES, "degrees": {"type": "integer", "enum": [90, 180, 270]}}, (("degrees",),)),
     "delete_pages": ("Elimina páginas.", {"pages": _PAGES}, (("pages",),)),
@@ -176,6 +182,7 @@ class PDFEditScript:
         others = [entry for entry in numbered if entry[1]["action"] != "redact"]
         report: list[dict[str, Any]] = []
         warnings: list[str] = []
+        removed: list[dict[str, Any]] = []
         PDFProcessor._open(source).close()  # error claro si está protegido
 
         # La censura va primero y en su propio archivo: así ninguna otra edición
@@ -187,11 +194,13 @@ class PDFEditScript:
                     continue
                 target = output if position == 1 or not others else Path(workspace) / source.name
                 manifest = self._compile(current, stage, report, warnings)
-                PDFEditorProcessor().export(current, target, manifest, progress_callback=progress_callback, cancellation_token=cancellation_token)
+                result = PDFEditorProcessor().export(current, target, manifest, progress_callback=progress_callback, cancellation_token=cancellation_token)
+                removed.extend(result.get("removed_signatures") or [])
+                warnings.extend(result.get("warnings") or [])
                 if position == 0:
                     self._verify_redactions(target, stage, warnings)
                 current = target
-        return {"edits": sorted(report, key=lambda item: item["edit"]), "warnings": warnings}
+        return {"edits": sorted(report, key=lambda item: item["edit"]), "warnings": warnings, **({"removed_signatures": removed} if removed else {})}
 
     @staticmethod
     def _verify_redactions(path: Path, stage: list[tuple[int, dict[str, Any]]], warnings: list[str]) -> None:
@@ -274,6 +283,11 @@ class PDFEditScript:
                     add(edit["page"] - 1, "image", {key: edit[key] for key in ("x", "y", "width", "height")}, {"path": edit["image_path"], "keep_proportion": True}, {})
                 elif action == "add_note":
                     add(edit["page"] - 1, "note", {"x": edit["x"], "y": edit["y"], "width": 20, "height": 20}, {"text": edit["text"]}, {})
+                elif action == "add_signature_field":
+                    name = edit.get("name", "").strip() or f"firma_{number}"
+                    if name in {field["name"] for field in inspection["forms"]} | {item["payload"].get("name") for item in objects}:
+                        raise ValueError(f"{where}: ya existe un campo llamado «{name}».")
+                    add(edit["page"] - 1, "form_field", {key: edit[key] for key in ("x", "y", "width", "height")}, {"name": name, "field_type": "signature"}, {})
                 elif action == "fill_form":
                     form_values.update(edit["fields"])
                     matches = len(edit["fields"])
@@ -314,7 +328,8 @@ class PDFEditScript:
             "pages": [pages[index] for index in order],
             "objects": objects,
             "document_operations": operations,
-            "export_options": {"optimize": True, "allow_font_fallback": True},
+            # Nadie puede elegir aquí: las firmas que se invalidan se quitan de la copia y se informa de quién eran.
+            "export_options": {"optimize": True, "allow_font_fallback": True, "signatures": "remove"},
         }
 
     @staticmethod
@@ -449,6 +464,17 @@ class PDFEditScript:
         }, {})
 
 
+def review_for_agent(path: Path) -> dict[str, Any]:
+    """Quién firmó, cuándo y si el documento cambió después. No comprueba la identidad ni la validez legal."""
+    with PDFProcessor._open(path) as document:
+        empty = [{"name": field["field_name"], "page": field["page_index"] + 1 if field["page_index"] is not None else None} for field in empty_signature_fields(document)]
+    signatures = [
+        {**{key: value for key, value in item.items() if key not in {"page_index", "signed"}}, "page": item["page_index"] + 1 if item["page_index"] is not None else None}
+        for item in inspect_signatures(path)
+    ]
+    return {"signatures": signatures, "empty_signature_fields": empty}
+
+
 def inspect_for_agent(path: Path, pages: str = "", include_text: bool = True, max_chars: int = 20000) -> dict[str, Any]:
     """Resumen compacto del PDF para decidir qué hacer sin abrir la interfaz."""
     PDFProcessor._open(path).close()
@@ -484,4 +510,5 @@ def inspect_for_agent(path: Path, pages: str = "", include_text: bool = True, ma
         "bookmarks": [{"title": title, "page": page, "level": level} for level, title, page in details["table_of_contents"]],
         "form_fields": [{"name": field["name"], "page": field["page_index"] + 1, "type": field["field_type"], "value": field["value"], "options": field["options"]} for field in details["forms"]],
         "signed": any(signature["signed"] for signature in details["signatures"]),
+        **review_for_agent(path),
     }

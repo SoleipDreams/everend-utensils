@@ -11,6 +11,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -19,6 +20,8 @@ try:
     import pymupdf as fitz
 except ImportError:  # pragma: no cover - compatibility with older PyMuPDF
     import fitz  # type: ignore[no-redef]
+
+from . import pdf_signature
 
 if TYPE_CHECKING:
     from ..core.models import CancellationToken
@@ -510,6 +513,11 @@ class PDFEditorProcessor:
                     }
                 )
 
+            # Signatures without a stamp, or whose field is not on any page, count as well.
+            reviewed = {item["field_name"]: item for item in pdf_signature.inspect_signatures(input_path, password)}
+            signatures = [{**item, **reviewed.pop(item["field_name"], {}), "page_index": item["page_index"]} for item in signatures]
+            signatures.extend(reviewed.values())
+
             catalog = document.pdf_catalog()
             acroform_kind, acroform_value = document.xref_get_key(catalog, "AcroForm")
             has_xfa = False
@@ -604,19 +612,43 @@ class PDFEditorProcessor:
         try:
             main_document = _open_pdf(input_path, password)
             sources[input_path.resolve()] = main_document
-            if signature and signature.get("enabled") and self._can_sign_incrementally(main_document, input_path, manifest):
+            signing = bool(signature and signature.get("enabled"))
+            stamp: fitz.Document | None = None
+            if signature and signing:
+                manifest, signature, stamp = self._take_stamp(manifest, signature)
+            present = pdf_signature.inspect_signatures(input_path, password)
+            # Nothing but the signature, or a filled field that the signatures allow: the file only grows.
+            untouched = self._keep_signatures(main_document, input_path, manifest, password, present, temporary_path, signing)
+            if untouched is not None:
                 token.raise_if_cancelled()
-                signature_result = self._sign_pdf(input_path, signed_path, signature)
-                with fitz.open(str(signed_path)) as check:
+                signature_result = None
+                if signature and signing:
+                    signature_result = {**pdf_signature.sign(untouched, signed_path, signature, password, stamp), "incremental": True}
+                elif untouched != temporary_path:
+                    shutil.copyfile(untouched, temporary_path)
+                final_candidate = signed_path if signing else temporary_path
+                with fitz.open(str(final_candidate)) as check:
+                    still_encrypted = bool(check.needs_pass)
+                    if still_encrypted and not check.authenticate(password):
+                        raise RuntimeError("La validación final no pudo comprobar la contraseña del PDF.")
                     page_count = check.page_count
-                os.replace(signed_path, output_path)
+                os.replace(final_candidate, output_path)
                 self._report(progress_callback, 100)
                 return {
                     "output_files": [str(output_path)],
                     "page_count": page_count,
-                    "signed": True,
-                    "signature": {**signature_result, "incremental": True},
+                    "signed": bool(signature_result),
+                    "signature": signature_result,
+                    "encrypted": still_encrypted,
+                    "kept_signatures": len(present),
+                    "removed_signatures": [],
                 }
+            affected = present + self._imported_signatures(input_path, manifest)
+            if affected and (manifest.get("export_options") or {}).get("signatures") != "remove":
+                raise pdf_signature.SignaturesAffectedError(
+                    "Los cambios invalidan las firmas de este documento: " + "; ".join(map(pdf_signature.describe, affected))
+                    + ". Elige si quieres quitarlas de la copia, o quitarlas y volver a firmar con tu certificado."
+                )
             result_document = fitz.open()
             page_specs = list(manifest.get("pages") or [])
             if not page_specs:
@@ -674,6 +706,9 @@ class PDFEditorProcessor:
                     page.set_rotation(int(page_spec["rotation"]) % 360)
                 self._report(progress_callback, 5 + int(20 * (target_index + 1) / max(1, len(page_specs))))
 
+            # Before anything is drawn or flattened, so that no stamp is left as if it still meant something.
+            removed_fields = set(pdf_signature.remove_signatures(result_document)) if affected else set()
+
             bookmarks = (manifest.get("document_operations") or {}).get("bookmarks")
             if bookmarks is None:
                 self._restore_table_of_contents(main_document, result_document, source_to_result)
@@ -685,6 +720,8 @@ class PDFEditorProcessor:
             for item in objects:
                 page_index = page_index_by_id.get(str(item.get("page_id")))
                 if page_index is None:
+                    continue
+                if item.get("type") == "form_field" and (item.get("payload") or {}).get("existing") and item["payload"].get("name") in removed_fields:
                     continue
                 objects_by_page.setdefault(page_index, []).append(item)
 
@@ -765,7 +802,8 @@ class PDFEditorProcessor:
             if any(item.get("type") in {"redaction", "edit_image", "edit_text", "replace_text"} for item in objects):
                 # Removed text and images survive as orphan objects unless they are collected.
                 save_options["garbage"] = 4
-            signing = bool(signature and signature.get("enabled"))
+            if affected:
+                save_options["garbage"] = max(1, save_options["garbage"])
             # Signing needs a file encrypted by pyHanko, so until then the copy stays in memory.
             unprotected = io.BytesIO() if encryption and signing else None
             result_document.save(
@@ -782,12 +820,12 @@ class PDFEditorProcessor:
             self._report(progress_callback, 80)
 
             if unprotected is not None and encryption:
-                self._encrypt_for_signing(unprotected, temporary_path, encryption)
+                pdf_signature.encrypt_for_signing(unprotected, temporary_path, encryption)
             final_candidate = temporary_path
-            signature_result: dict[str, Any] | None = None
+            signature_result = None
             if signature and signing:
                 token.raise_if_cancelled()
-                signature_result = self._sign_pdf(temporary_path, signed_path, signature, encryption["owner_pw"] if encryption else "")
+                signature_result = pdf_signature.sign(temporary_path, signed_path, signature, encryption["owner_pw"] if encryption else "", stamp)
                 final_candidate = signed_path
                 self._report(progress_callback, 95)
 
@@ -804,6 +842,8 @@ class PDFEditorProcessor:
                 "signed": bool(signature_result),
                 "signature": signature_result,
                 "encrypted": bool(encryption),
+                "kept_signatures": 0,
+                **{"removed_signatures": [], **pdf_signature.removal_details(affected)},
             }
         finally:
             if result_document is not None:
@@ -1410,24 +1450,24 @@ class PDFEditorProcessor:
                 write(fitz.Rect(36, page_height - 36, page_width - 36, page_height - 14), footer_text, fontsize=9)
 
     @staticmethod
-    def _can_sign_incrementally(document: fitz.Document, input_path: Path, manifest: dict[str, Any]) -> bool:
-        """Return true when signing is the only operation that changes the PDF."""
-        # A protected source is exported without its password, or with a new one, so it is always rewritten.
-        if (document.metadata or {}).get("encryption") or (manifest.get("export_options") or {}).get("encryption"):
-            return False
+    def _change_kind(document: fitz.Document, input_path: Path, manifest: dict[str, Any]) -> str:
+        """Tell whether the manifest changes nothing ("none"), only fills in fields ("values") or edits the PDF."""
+        if (manifest.get("export_options") or {}).get("encryption"):
+            return "edited"
+        kind = "none"
         pages = list(manifest.get("pages") or [])
         if pages and len(pages) != document.page_count:
-            return False
+            return "edited"
         for index, page_spec in enumerate(pages):
             if str(page_spec.get("kind", "source")) != "source":
-                return False
+                return "edited"
             source_path = Path(str(page_spec.get("source_path") or input_path)).resolve()
             if source_path != input_path.resolve() or int(page_spec.get("source_index", -1)) != index:
-                return False
+                return "edited"
             if int(page_spec.get("rotation", document[index].rotation)) % 360 != document[index].rotation:
-                return False
+                return "edited"
             if page_spec.get("crop"):
-                return False
+                return "edited"
 
         widgets: dict[str, fitz.Widget] = {}
         for page in document:
@@ -1437,130 +1477,118 @@ class PDFEditorProcessor:
                 continue
             payload = item.get("payload") or {}
             if item.get("type") != "form_field" or not payload.get("existing"):
-                return False
+                return "edited"
             widget = widgets.get(str(payload.get("name", "")))
-            if widget is None or str(widget.field_value or "") != str(payload.get("value", "") or ""):
-                return False
-            if _rect(item) != widget.rect:
-                return False
+            if widget is None:
+                return "edited"
+            # Fields without area, such as invisible signatures, are listed with a minimum size.
+            if _rect(item) != _rect(_bounds(widget.rect)):
+                return "edited"
             if bool(widget.field_flags & fitz.PDF_FIELD_IS_REQUIRED) != bool(payload.get("required")):
-                return False
+                return "edited"
             if bool(widget.field_flags & fitz.PDF_FIELD_IS_READ_ONLY) != bool(payload.get("read_only")):
-                return False
+                return "edited"
             if str(widget.field_label or "") != str(payload.get("help", "") or ""):
-                return False
+                return "edited"
+            if str(widget.field_value or "") != str(payload.get("value", "") or ""):
+                kind = "values"
 
         operations = manifest.get("document_operations") or {}
         if any(operations.get(key) for key in ("watermark", "header", "footer", "page_numbers")) or operations.get("bookmarks") is not None:
-            return False
+            return "edited"
         requested_metadata = operations.get("metadata")
         if isinstance(requested_metadata, dict):
             current_metadata = document.metadata or {}
             if any(str(current_metadata.get(key, "")) != str(value or "") for key, value in requested_metadata.items()):
-                return False
+                return "edited"
         options = manifest.get("export_options") or {}
-        return not options.get("flatten_forms") and not options.get("flatten_annotations")
+        return "edited" if options.get("flatten_forms") or options.get("flatten_annotations") else kind
+
+    def _keep_signatures(
+        self, document: fitz.Document, input_path: Path, manifest: dict[str, Any], password: str, present: list[dict[str, Any]], workspace: Path, signing: bool,
+    ) -> Path | None:
+        """File that can be delivered, or signed, without rewriting the original. None when it has to be rewritten."""
+        kind = self._change_kind(document, input_path, manifest)
+        encrypted = bool((document.metadata or {}).get("encryption"))
+        if kind == "none":
+            # Without signatures to protect, a copy is still optimized and loses its password, as announced.
+            return input_path if present or (signing and not encrypted) else None
+        if kind != "values" or not present:
+            return None
+        filled = workspace.with_name(f"{workspace.stem}-filled.pdf")
+        try:
+            shutil.copyfile(input_path, filled)
+            names: set[str] = set()
+            with _open_pdf(filled, password) as copy:
+                for index, page in enumerate(copy):
+                    for item in manifest.get("objects") or []:
+                        if item.get("type") != "form_field" or item.get("page_id") != str(manifest["pages"][index].get("id")):
+                            continue
+                        payload = item["payload"]
+                        widget = next((entry for entry in page.widgets() or [] if entry.field_name == payload.get("name")), None)
+                        if widget is not None and str(widget.field_value or "") != str(payload.get("value", "") or ""):
+                            names.add(str(payload["name"]))
+                            self._upsert_form_field(page, _rect(item), payload)
+                copy.save(str(filled), incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
+            pdf_signature.write_form_values(input_path, filled, workspace, names, password)
+            if pdf_signature.worsened(present, pdf_signature.inspect_signatures(workspace, password)):
+                return None
+        except Exception:  # noqa: BLE001 - unusual forms are exported the normal way, which asks first
+            return None
+        finally:
+            filled.unlink(missing_ok=True)
+        return workspace
 
     @staticmethod
-    def _encrypt_for_signing(source: io.BytesIO, output_path: Path, encryption: dict[str, Any]) -> None:
-        """PyMuPDF stores the encryption settings in a way that pyHanko cannot extend with a signature."""
-        try:
-            from pyhanko.pdf_utils.crypt.permissions import StandardPermissions
-            from pyhanko.pdf_utils.reader import PdfFileReader
-            from pyhanko.pdf_utils.writer import copy_into_new_writer
-        except ImportError as exc:  # pragma: no cover - dependency check
-            raise RuntimeError("La firma digital requiere pyHanko, incluido en la instalacion completa.") from exc
-        writer = copy_into_new_writer(PdfFileReader(source))
-        # Both libraries use the permission bits of the PDF standard.
-        permissions = StandardPermissions(encryption["permissions"]) | StandardPermissions.TOLERATE_MISSING_PDF_MAC
-        writer.encrypt(encryption["owner_pw"], encryption["user_pw"], perms=permissions, pdf_mac=False)
-        with output_path.open("wb") as target:
-            writer.write(target)
+    def _imported_signatures(input_path: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
+        """Signatures of other PDFs whose pages are inserted. They never survive the copy."""
+        found: list[dict[str, Any]] = []
+        seen = {input_path.resolve()}
+        for page in manifest.get("pages") or []:
+            path = Path(str(page.get("source_path") or input_path)).resolve()
+            if str(page.get("kind", "source")) == "source" and path not in seen:
+                seen.add(path)
+                found.extend(pdf_signature.inspect_signatures(path, str(page.get("password", ""))))
+        return found
 
-    @staticmethod
-    def _sign_pdf(input_path: Path, output_path: Path, signature: dict[str, Any], document_password: str = "") -> dict[str, Any]:
-        try:
-            from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
-            from pyhanko.sign import fields, signers, timestamps
-            from pyhanko.sign.fields import SigSeedSubFilter
-            from pyhanko.stamp import TextStampStyle
-        except ImportError as exc:  # pragma: no cover - dependency check
-            raise RuntimeError("La firma digital requiere pyHanko, incluido en la instalacion completa.") from exc
+    def _take_stamp(self, manifest: dict[str, Any], signature: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], fitz.Document | None]:
+        """Turn the drawn signature into the stamp of the digital one, instead of writing it on the page."""
+        identifier = signature.get("stamp_object_id")
+        item = next((entry for entry in manifest.get("objects") or [] if identifier and entry.get("id") == identifier), None)
+        pages = manifest.get("pages") or []
+        page_index = next((index for index, page in enumerate(pages) if item and str(page.get("id")) == str(item.get("page_id"))), None)
+        if item is None or page_index is None or not signature.get("visible", True):
+            return manifest, signature, None
+        rect = _rect(item)
+        angle = math.radians(float(item.get("rotation") or 0))
+        width = rect.width * abs(math.cos(angle)) + rect.height * abs(math.sin(angle))
+        height = rect.width * abs(math.sin(angle)) + rect.height * abs(math.cos(angle))
+        center = (rect.tl + rect.br) / 2
+        stamp = fitz.open()
+        self._apply_object(stamp.new_page(width=width, height=height), {
+            **item, "bounds": {"x": (width - rect.width) / 2, "y": (height - rect.height) / 2, "width": rect.width, "height": rect.height},
+        })
+        # Objects are placed on the page before it is cropped, and the signature after.
+        crop = pages[page_index].get("crop") or {}
+        left, top = max(0.0, float(crop.get("x", 0))), max(0.0, float(crop.get("y", 0)))
+        box = {"x": center.x - width / 2 - left, "y": center.y - height / 2 - top, "width": width, "height": height}
+        remaining = {**manifest, "objects": [entry for entry in manifest["objects"] if entry is not item]}
+        return remaining, {**signature, "page_index": page_index, "box": box}, stamp
 
-        certificate_path = PDFEditorProcessor._required_asset(signature.get("certificate_path"), "el certificado P12/PFX")
-        passphrase = str(signature.get("password", "")).encode("utf-8")
-        signer = signers.SimpleSigner.load_pkcs12(str(certificate_path), passphrase=passphrase)
-        if signer is None:
-            raise ValueError("No se pudo abrir el certificado. Comprueba el archivo y la contrasena.")
-
-        field_name = str(signature.get("field_name") or "EverendSignature")
-        metadata = signers.PdfSignatureMetadata(
-            field_name=field_name,
-            reason=str(signature.get("reason", "")) or None,
-            location=str(signature.get("location", "")) or None,
-            subfilter=SigSeedSubFilter.PADES,
-        )
-        timestamper = None
-        tsa_url = str(signature.get("tsa_url", "")).strip()
-        if tsa_url:
-            timestamper = timestamps.HTTPTimeStamper(tsa_url)
-
-        with input_path.open("rb") as source:
-            writer = IncrementalPdfFileWriter(source)
-            if document_password:
-                writer.encrypt(document_password)
-            if signature.get("visible", True):
-                box = signature.get("box") or {"x": 36, "y": 36, "width": 180, "height": 54}
-                page_index = max(0, int(signature.get("page_index", 0)))
-                page_count = len(writer.root["/Pages"]["/Kids"])
-                page_index = min(page_index, max(0, page_count - 1))
-                rect = _rect(box)
-                with fitz.open(str(input_path)) as layout_document:
-                    if document_password:
-                        layout_document.authenticate(document_password)
-                    page_height = layout_document[page_index].cropbox.height
-                fields.append_signature_field(
-                    writer,
-                    fields.SigFieldSpec(
-                        sig_field_name=field_name,
-                        on_page=page_index,
-                        box=(rect.x0, page_height - rect.y1, rect.x1, page_height - rect.y0),
-                    ),
-                )
-            stamp_style = TextStampStyle(
-                stamp_text="Firmado digitalmente por %(signer)s\n%(ts)s",
-                border_width=1,
-            )
-            pdf_signer = signers.PdfSigner(metadata, signer=signer, timestamper=timestamper, stamp_style=stamp_style)
-            with output_path.open("wb") as target:
-                pdf_signer.sign_pdf(writer, output=target)
-
-        validation = "cryptographically-valid"
-        trusted = False
-        try:
-            from pyhanko.pdf_utils.reader import PdfFileReader
-            from pyhanko.sign.validation import validate_pdf_signature
-
-            with output_path.open("rb") as signed_file:
-                reader = PdfFileReader(signed_file)
-                if document_password:
-                    reader.decrypt(document_password)
-                if not reader.embedded_signatures:
-                    raise RuntimeError("El PDF final no contiene la firma esperada.")
-                status = validate_pdf_signature(reader.embedded_signatures[-1])
-                if not status.intact or not status.valid:
-                    raise RuntimeError("La comprobacion criptografica de la firma no fue valida.")
-                trusted = bool(status.trusted)
-        except Exception as exc:
-            output_path.unlink(missing_ok=True)
-            raise RuntimeError(f"No se pudo validar la firma generada: {exc}") from exc
-        return {
-            "field_name": field_name,
-            "profile": "PAdES-B-B",
-            "timestamped": bool(tsa_url),
-            "validation": validation,
-            "trusted": trusted,
-        }
+    def check_signatures(self, input_path: Path, manifest: dict[str, Any], password: str = "", signature: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Tell, before exporting, which signatures the changes invalidate and how the copy can be signed."""
+        with _open_pdf(input_path, password) as document, tempfile.TemporaryDirectory(prefix="everend-signatures-") as workspace:
+            if signature and signature.get("stamp_object_id"):
+                manifest = {**manifest, "objects": [item for item in manifest.get("objects") or [] if item.get("id") != signature["stamp_object_id"]]}
+            present = pdf_signature.inspect_signatures(input_path, password)
+            kept = bool(present) and self._keep_signatures(document, input_path, manifest, password, present, Path(workspace) / "check.pdf", True) is not None
+            levels = {item["certification"] for item in present if kept and item["status"] in pdf_signature.SOUND}
+            return {
+                "kept": present if kept else [],
+                "affected": ([] if kept else present) + self._imported_signatures(input_path, manifest),
+                "can_sign": "no_changes" not in levels,
+                "can_add_stamp": not levels - {None},
+            }
 
     @staticmethod
     def _report(callback: ProgressCallback | None, value: int) -> None:

@@ -70,7 +70,7 @@ Cada llamada espera hasta 20 segundos (`wait_seconds`) y devuelve el resultado s
 }
 ```
 
-Acciones disponibles: `replace_text`, `add_text`, `highlight`, `underline`, `strikeout`, `redact`, `add_image`, `add_note`, `add_link`, `fill_form`, `rotate_pages`, `delete_pages`, `arrange_pages`, `bookmarks` y `document`. Las páginas empiezan en 1 y se numeran según el original. Las coordenadas son puntos desde la esquina superior izquierda.
+Acciones disponibles: `replace_text`, `add_text`, `highlight`, `underline`, `strikeout`, `redact`, `add_image`, `add_note`, `add_link`, `fill_form`, `rotate_pages`, `delete_pages`, `arrange_pages`, `add_signature_field`, `bookmarks` y `document`. Las páginas empiezan en 1 y se numeran según el original. Las coordenadas son puntos desde la esquina superior izquierda.
 
 `redact` elimina el contenido, no solo lo cubre. Se ejecuta antes que las demás ediciones, se comprueba en el archivo generado y falla si no encuentra el texto. No reconoce texto dentro de imágenes: en documentos escaneados hay que indicar el área o usar antes `run_ocr_pdf`.
 
@@ -79,6 +79,13 @@ Acciones disponibles: `replace_text`, `add_text`, `highlight`, `underline`, `str
 - `run_ocr_pdf` crea una copia con texto buscable. `inspect_pdf` indica en `scanned_pages` cuándo hace falta. En Windows usa el reconocimiento incluido en el sistema, con los idiomas que tenga instalados; en macOS y Linux necesita Tesseract.
 - `run_compare_pdfs` recibe dos archivos, primero la versión anterior. La respuesta incluye `comparison`, con hasta 100 diferencias y su página, además de un PDF con los cambios marcados.
 - `run_pdf_tables_to_excel` guarda una hoja por tabla.
+
+### Firmas digitales
+
+- `run_review_signatures` indica quién firmó cada PDF, cuándo, si el documento cambió después y qué cambios admite. No crea archivos. No comprueba la identidad de quien firmó ni la validez legal.
+- La acción `add_signature_field` de `run_edit_pdf` deja un campo preparado para que una persona lo firme.
+- Ninguna herramienta firma, elige un certificado ni recibe su contraseña. Solo firma una persona, desde el editor de la aplicación.
+- Las operaciones que reescriben un PDF firmado (editar, comprimir, dividir, fusionar, proteger y similares) quitan las firmas de la copia, porque dejarían de ser válidas. La respuesta lo indica en `removed_signatures` y `warnings`. El original no cambia.
 
 ### Contraseñas
 

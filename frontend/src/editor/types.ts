@@ -116,7 +116,7 @@ export type PdfInspection = {
   text_block_count: number;
   pages: PdfPageDescriptor[];
   forms: Array<Record<string, unknown>>;
-  signatures: Array<{ field_name: string; page_index: number; signed: boolean }>;
+  signatures: Array<{ field_name: string; page_index: number | null; signed: boolean }>;
   has_xfa: boolean;
   encrypted: boolean;
   metadata: Record<string, string>;
@@ -135,6 +135,8 @@ export type DocumentEditManifestV1 = {
     flatten_annotations: boolean;
     flatten_forms: boolean;
     encryption?: PdfEncryption;
+    /** The person accepted that the invalidated signatures are removed. */
+    signatures?: "remove";
     post_actions: Array<"images" | "word" | "text" | "embedded_images">;
   };
 };

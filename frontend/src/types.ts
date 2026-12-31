@@ -1,3 +1,5 @@
+import type { SignatureDetails } from "./signatures/SignatureList";
+
 export type Tool = {
   operation_id: string;
   label: string;
@@ -33,7 +35,7 @@ export type BatchItem = {
   status: "pending" | "running" | "completed" | "failed";
   output_files: string[];
   error?: string | null;
-};
+} & SignatureDetails;
 
 export type Comparison = {
   identical: boolean;
@@ -81,7 +83,7 @@ export type BridgeEvent = BridgeResponse & {
   value?: number;
   reason?: string;
   output_files?: string[];
-  metadata?: { download_errors?: { url: string; message: string }[]; items?: BatchItem[]; failed_count?: number };
+  metadata?: { download_errors?: { url: string; message: string }[]; items?: BatchItem[]; failed_count?: number } & SignatureDetails;
   index?: number;
   total?: number;
   file?: string;

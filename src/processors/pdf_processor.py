@@ -18,6 +18,7 @@ from reportlab.lib.pagesizes import letter
 import fitz  # PyMuPDF
 
 from ..utils.file_manager import available_path
+from .pdf_signature import drop_page_signatures, remove_signatures
 
 
 class PDFProcessor:
@@ -41,6 +42,7 @@ class PDFProcessor:
             for pdf_path in input_paths:
                 reader = PdfReader(str(pdf_path))
                 for page in reader.pages:
+                    drop_page_signatures(page)
                     writer.add_page(page)
             
             with open(output_path, 'wb') as output_file:
@@ -110,6 +112,7 @@ class PDFProcessor:
             for number, pages in enumerate(groups, start=1):
                 writer = PdfWriter()
                 for page_index in pages:
+                    drop_page_signatures(reader.pages[page_index])
                     writer.add_page(reader.pages[page_index])
                 label = f"paginas_{pages[0] + 1}-{pages[-1] + 1}" if page_ranges.strip() else f"parte_{number}"
                 output_file = available_path(output_folder / f"{input_path.stem}_{label}.pdf")
@@ -143,6 +146,7 @@ class PDFProcessor:
             document = PDFProcessor._open(input_path)
             try:
                 settings = PDFProcessor.COMPRESSION_LEVELS[compression]
+                remove_signatures(document)
                 if settings:
                     dpi, quality = settings
                     document.rewrite_images(dpi_threshold=dpi + 10, dpi_target=dpi, quality=quality, bitonal=False)
@@ -291,6 +295,7 @@ class PDFProcessor:
         try:
             doc = PDFProcessor._open(input_path)
             try:
+                remove_signatures(doc)
                 for page in doc:
                     # Se dibuja en el espacio sin rotar para que siga la orientación visible.
                     rect = page.rect * page.derotation_matrix
@@ -338,6 +343,7 @@ class PDFProcessor:
             if page_num >= len(doc):
                 raise ValueError(f"Página {page_num} no existe. El PDF tiene {len(doc)} páginas.")
             
+            remove_signatures(doc)
             page = doc[page_num]
             
             # Insertar imagen
@@ -346,7 +352,7 @@ class PDFProcessor:
                 filename=str(image_path)
             )
             
-            doc.save(str(output_path))
+            doc.save(str(output_path), garbage=1)
             doc.close()
             
             return output_path

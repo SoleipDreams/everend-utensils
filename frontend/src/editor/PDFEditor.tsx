@@ -22,6 +22,9 @@ import { DocumentPanel, ObjectProperties } from "./Panels";
 import { FRONT_ANNOTATIONS, MARK_TOOLS, isMovable, PageSurface, paragraphRegions, type Corner, type SurfaceActions, type ToolId } from "./PageSurface";
 import { AnnotationPanel, BookmarkPanel, SidebarTabs, ThumbnailList, type SidebarTab } from "./Sidebar";
 import { NO_PROTECTION, protectionError, ProtectionSettings, toEncryption } from "./ProtectionSettings";
+import { checkSignatures, NO_SIGNING, signingError, SigningSettings, stampObject, toSignature, useSignatureCheck } from "./SigningSettings";
+import { signatureCopy } from "../signatures/copy";
+import { describeSignature } from "../signatures/SignatureList";
 import { currentBookmarks } from "./bookmarks";
 import { layoutPages, pageAt, type PageLayout } from "./pageLayout";
 import { imageSize, loadImportedPdf, releaseSources } from "./sources";
@@ -96,7 +99,7 @@ function initialDocument(inspection: PdfInspection): PdfEditorDocument {
   };
 }
 
-function toManifest(inspection: PdfInspection, document: PdfEditorDocument, options: { optimize: boolean; flattenForms: boolean; flattenAnnotations: boolean; postActions: DocumentEditManifestV1["export_options"]["post_actions"]; allowFontFallback?: boolean; encryption?: PdfEncryption }): DocumentEditManifestV1 {
+function toManifest(inspection: PdfInspection, document: PdfEditorDocument, options: { optimize: boolean; flattenForms: boolean; flattenAnnotations: boolean; postActions: DocumentEditManifestV1["export_options"]["post_actions"]; allowFontFallback?: boolean; encryption?: PdfEncryption; removeSignatures?: boolean }): DocumentEditManifestV1 {
   return {
     schema_version: 1,
     source: { path: inspection.path, fingerprint: inspection.fingerprint },
@@ -110,6 +113,7 @@ function toManifest(inspection: PdfInspection, document: PdfEditorDocument, opti
       post_actions: options.postActions,
       allow_font_fallback: Boolean(options.allowFontFallback),
       ...(options.encryption ? { encryption: options.encryption } : {}),
+      ...(options.removeSignatures ? { signatures: "remove" as const } : {}),
     },
   };
 }
@@ -141,13 +145,10 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
   const [allowFontFallback, setAllowFontFallback] = useState(false);
   const [flattenForms, setFlattenForms] = useState(false);
   const [flattenAnnotations, setFlattenAnnotations] = useState(false);
-  const [signEnabled, setSignEnabled] = useState(false);
+  const [signing, setSigning] = useState(NO_SIGNING);
+  const [weakCertificate, setWeakCertificate] = useState(false);
   const [protection, setProtection] = useState(NO_PROTECTION);
   const [exportedUnprotected, setExportedUnprotected] = useState(false);
-  const [certificatePath, setCertificatePath] = useState("");
-  const [certificatePassword, setCertificatePassword] = useState("");
-  const [tsaUrl, setTsaUrl] = useState("");
-  const [visibleSignature, setVisibleSignature] = useState(true);
   const [postActions, setPostActions] = useState<DocumentEditManifestV1["export_options"]["post_actions"]>([]);
   const [savedSnapshot, setSavedSnapshot] = useState("");
   const [draftBounds, setDraftBounds] = useState<Record<string, PdfBounds>>({});
@@ -222,6 +223,15 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     }
     return groups;
   }, [matches]);
+  const stampId = stampObject(signing, document.objects, activePage?.id)?.id;
+  const checkedManifest = useMemo(() => exportOpen && inspection ? toManifest(inspection, document, {
+    optimize, flattenForms, flattenAnnotations, postActions: [], allowFontFallback,
+    // The check only needs to know that there will be a password, not which one.
+    encryption: protection.enabled ? toEncryption({ ...NO_PROTECTION, enabled: true, password: "-" }) : undefined,
+  }) : null, [exportOpen, inspection, document, optimize, flattenForms, flattenAnnotations, allowFontFallback, protection.enabled]);
+  const signatureCheck = useSignatureCheck(inspection, checkedManifest, password, stampId);
+  const keepsSourcePassword = Boolean(inspection?.encrypted && signatureCheck.check?.kept.length);
+  const outputsBlocked = protection.enabled || keepsSourcePassword;
   const hasExistingSignatures = inspection?.signatures.some((signature) => signature.signed) ?? false;
   const isDirty = useMemo(() => Boolean(inspection) && JSON.stringify(history.present) !== savedSnapshot, [history.present, inspection, savedSnapshot]);
   const drawing = activeTool !== "select" && activeTool !== "edit_text";
@@ -357,7 +367,10 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
         setExporting(false);
         setExportOpen(false);
         setProtection(NO_PROTECTION);
-        setExportedUnprotected(running.unprotected);
+        setSigning(NO_SIGNING);
+        // Signed copies that are not rewritten keep the password of the original.
+        setExportedUnprotected(running.unprotected && !payload.encrypted);
+        setWeakCertificate(Boolean((payload.signature as { warnings?: string[] } | null | undefined)?.warnings?.includes("key_usage")));
         setOutputPath(payload.output_files?.[0] || null);
         // Only what was exported counts as saved; the user may have kept editing meanwhile.
         if (running.document) {
@@ -993,11 +1006,6 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     })));
   }
 
-  async function chooseCertificate() {
-    const selected = await open({ multiple: false, directory: false, filters: [{ name: "PKCS#12", extensions: ["p12", "pfx"] }] });
-    if (typeof selected === "string") setCertificatePath(selected);
-  }
-
   async function runExport(command: string, target: string, manifest: DocumentEditManifestV1, exported?: PdfEditorDocument, signature?: Record<string, unknown>) {
     if (!inspection) return;
     const id = createRequestId(command);
@@ -1013,6 +1021,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
       setExporting(false);
       setError(reason instanceof Error ? reason.message : String(reason));
     }
+    setSigning((current) => ({ ...current, password: "" }));
   }
 
   async function extractSelectedPages() {
@@ -1020,32 +1029,28 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     const pageIds = selectedPageIds.length ? selectedPageIds : [activePage.id];
     const pages = document.pages.filter((page) => pageIds.includes(page.id));
     if (!pages.length) return;
+    const subset: PdfEditorDocument = { pages, objects: document.objects.filter((item) => pageIds.includes(item.page_id)), document_operations: document.document_operations };
+    const options = { optimize, flattenForms: false, flattenAnnotations: false, postActions: [], allowFontFallback };
+    let affected;
+    try { affected = (await checkSignatures(inspection, toManifest(inspection, subset, options), password))?.affected ?? []; }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); return; }
+    if (affected.length && !window.confirm(`${signatureCopy(language).extractAnyway}\n\n${affected.map((item) => describeSignature(item, language)).join("\n")}`)) return;
     const selected = await save({ defaultPath: `${inspection.name.replace(/\.pdf$/i, "")}-paginas.pdf`, filters: [{ name: "PDF", extensions: ["pdf"] }] });
     if (!selected) return;
-    const subset: PdfEditorDocument = { pages, objects: document.objects.filter((item) => pageIds.includes(item.page_id)), document_operations: document.document_operations };
-    await runExport("extract_pdf_pages", selected, toManifest(inspection, subset, { optimize, flattenForms: false, flattenAnnotations: false, postActions: [], allowFontFallback }));
+    await runExport("extract_pdf_pages", selected, toManifest(inspection, subset, { ...options, removeSignatures: affected.length > 0 }));
   }
 
   async function exportPdf() {
     if (!inspection || exporting) return;
-    if (signEnabled && !certificatePath) { setError(c.certificateMissing); return; }
+    if (!signatureCheck.ready) return;
+    const invalidSigning = signingError(signing, signatureCheck.check, c, language);
+    if (invalidSigning) { setError(invalidSigning); return; }
     const invalidProtection = protectionError(protection, c);
     if (invalidProtection) { setError(invalidProtection); return; }
     const selected = await save({ defaultPath: `${inspection.name.replace(/\.pdf$/i, "")}-editado.pdf`, filters: [{ name: "PDF", extensions: ["pdf"] }] });
     if (!selected) return;
-    const signature = signEnabled ? {
-      enabled: true,
-      certificate_path: certificatePath,
-      password: certificatePassword,
-      tsa_url: tsaUrl,
-      visible: visibleSignature,
-      field_name: `EverendSignature${Date.now()}`,
-      box: pageObjects.find((item) => item.type === "signature_visual")?.bounds
-        ?? { x: 36, y: Math.max(36, activePage.height - 90), width: 180, height: 54 },
-      page_index: Math.max(0, activeIndex),
-      reason: c.signatureReason,
-    } : undefined;
-    await runExport("export_pdf_session", selected, toManifest(inspection, document, { optimize, flattenForms, flattenAnnotations, postActions: protection.enabled ? [] : postActions, allowFontFallback, encryption: toEncryption(protection) }), document, signature);
+    const signature = toSignature(signing, activeIndex, c, language, stampId);
+    await runExport("export_pdf_session", selected, toManifest(inspection, document, { optimize, flattenForms, flattenAnnotations, postActions: outputsBlocked ? [] : postActions, allowFontFallback, encryption: toEncryption(protection), removeSignatures: Boolean(signatureCheck.check?.affected.length) }), document, signature);
   }
 
   const shapeNames: Record<string, string> = { rectangle: c.rectangle, ellipse: c.ellipse, line: c.line, arrow: c.arrow };
@@ -1090,7 +1095,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     </header>
     {(hasExistingSignatures || inspection.has_xfa) && <div className="editor-warning">{hasExistingSignatures ? c.signedWarning : c.xfaWarning}</div>}
     {error && !exportOpen && <div className="editor-error-banner" role="alert"><span>{error}</span><button aria-label={c.close} onClick={() => setError(null)}>×</button></div>}
-    {outputPath && <div className="editor-result-bar" role="status"><CheckCircle2 size={17} /><span title={outputPath}><strong>{c.exported}:</strong> {fileName(outputPath)}{exportedUnprotected && ` · ${c.exportedUnprotected}`}</span><button className="secondary-button compact" onClick={() => void openFile(outputPath).catch((reason) => setError(String(reason)))}><FileOutput size={15} />{c.openFile}</button><button className="secondary-button compact" onClick={() => void openPath(outputPath).catch((reason) => setError(String(reason)))}><FolderOpen size={15} />{c.openFolder}</button><button className="icon-button" aria-label={c.close} title={c.close} onClick={() => setOutputPath(null)}><X size={16} /></button></div>}
+    {outputPath && <div className="editor-result-bar" role="status"><CheckCircle2 size={17} /><span title={outputPath}><strong>{c.exported}:</strong> {fileName(outputPath)}{exportedUnprotected && ` · ${c.exportedUnprotected}`}{weakCertificate && ` · ${signatureCopy(language).keyUsage}`}</span><button className="secondary-button compact" onClick={() => void openFile(outputPath).catch((reason) => setError(String(reason)))}><FileOutput size={15} />{c.openFile}</button><button className="secondary-button compact" onClick={() => void openPath(outputPath).catch((reason) => setError(String(reason)))}><FolderOpen size={15} />{c.openFolder}</button><button className="icon-button" aria-label={c.close} title={c.close} onClick={() => setOutputPath(null)}><X size={16} /></button></div>}
     <nav className="pdf-editor-toolbar" aria-label={c.tools}>
       {toolGroups.map((group) => <div className="tool-group" role="group" aria-label={group.label} key={group.label}>
         <div className="tool-group-buttons">{group.tools.map(({ id, Icon, title, shortcut }) => <Fragment key={id}>
@@ -1169,23 +1174,19 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
       </section>
 
       <section className="export-section">
-        <div className="export-section-heading"><strong>{c.additionalOutputs}</strong><small>{protection.enabled ? c.outputsNeedNoPassword : c.additionalOutputsDescription}</small></div>
+        <div className="export-section-heading"><strong>{c.additionalOutputs}</strong><small>{outputsBlocked ? c.outputsNeedNoPassword : c.additionalOutputsDescription}</small></div>
         <div className="post-action-grid">
-          {([['images', c.outputImages], ['word', 'Word (.docx)'], ['text', c.outputText], ['embedded_images', c.outputEmbeddedImages]] as const).map(([action, label]) => <label className="export-check" key={action}><input type="checkbox" disabled={protection.enabled} checked={!protection.enabled && postActions.includes(action)} onChange={(event) => setPostActions((current) => event.target.checked ? [...current, action] : current.filter((item) => item !== action))} /><span>{label}</span></label>)}
+          {([['images', c.outputImages], ['word', 'Word (.docx)'], ['text', c.outputText], ['embedded_images', c.outputEmbeddedImages]] as const).map(([action, label]) => <label className="export-check" key={action}><input type="checkbox" disabled={outputsBlocked} checked={!outputsBlocked && postActions.includes(action)} onChange={(event) => setPostActions((current) => event.target.checked ? [...current, action] : current.filter((item) => item !== action))} /><span>{label}</span></label>)}
         </div>
       </section>
 
-      <ProtectionSettings value={protection} onChange={setProtection} sourceProtected={inspection.encrypted} labels={c} />
+      <ProtectionSettings value={protection} onChange={setProtection} sourceProtected={inspection.encrypted && !keepsSourcePassword} labels={c} />
 
-      <section className="export-section">
-        <div className="export-section-heading"><strong>{c.digitalSign}</strong><small>{c.signatureDescription}</small></div>
-        <label className="export-check"><input type="checkbox" checked={signEnabled} onChange={(event) => setSignEnabled(event.target.checked)} /><span><strong>{c.enableSignature}</strong></span></label>
-        {signEnabled && <div className="signature-options"><button className="secondary-button" onClick={() => void chooseCertificate()}><FileSignature size={16} />{certificatePath ? fileName(certificatePath) : c.certificate}</button><label>{c.certificatePassword}<input type="password" value={certificatePassword} onChange={(event) => setCertificatePassword(event.target.value)} autoComplete="off" /></label><label>{c.tsa}<input type="url" value={tsaUrl} onChange={(event) => setTsaUrl(event.target.value)} placeholder="https://tsa.example.com" /></label><label><input type="checkbox" checked={visibleSignature} onChange={(event) => setVisibleSignature(event.target.checked)} />{c.visibleSignature}</label></div>}
-      </section>
+      <SigningSettings value={signing} onChange={setSigning} inspection={inspection} check={signatureCheck.check} ready={signatureCheck.ready} error={signatureCheck.error} labels={c} language={language} />
 
       {error && <div ref={revealError} className="editor-error-banner" role="alert">{error}</div>}
       {exporting && <div className="editor-export-progress"><span style={{ width: `${exportProgress}%` }} /></div>}
-      <div className="modal-actions"><button className="secondary-button" onClick={() => { if (exporting && activeExport.current) void cancelOperation(activeExport.current.id); else { setExportOpen(false); setProtection(NO_PROTECTION); } }}>{c.cancel}</button><button className="primary-button" disabled={exporting} onClick={() => void exportPdf()}><Save size={16} />{c.export}</button></div>
+      <div className="modal-actions"><button className="secondary-button" onClick={() => { if (exporting && activeExport.current) void cancelOperation(activeExport.current.id); else { setExportOpen(false); setProtection(NO_PROTECTION); setSigning(NO_SIGNING); } }}>{c.cancel}</button><button className="primary-button" disabled={exporting || !signatureCheck.ready} onClick={() => void exportPdf()}><Save size={16} />{c.export}</button></div>
     </section></div>}
   </section>;
 }
