@@ -70,7 +70,7 @@ Cada llamada espera hasta 20 segundos (`wait_seconds`) y devuelve el resultado s
 }
 ```
 
-Acciones disponibles: `replace_text`, `add_text`, `highlight`, `underline`, `strikeout`, `redact`, `add_image`, `add_note`, `add_link`, `fill_form`, `rotate_pages`, `delete_pages`, `arrange_pages`, `add_signature_field`, `bookmarks` y `document`. Las páginas empiezan en 1 y se numeran según el original. Las coordenadas son puntos desde la esquina superior izquierda.
+Acciones disponibles: `replace_text`, `add_text`, `highlight`, `underline`, `strikeout`, `redact`, `add_image`, `edit_image`, `replace_image`, `delete_image`, `add_note`, `add_link`, `fill_form`, `rotate_pages`, `delete_pages`, `arrange_pages`, `add_signature_field`, `bookmarks` y `document`. Las páginas empiezan en 1 y se numeran según el original. Las coordenadas son puntos desde la esquina superior izquierda.
 
 `replace_text` escribe con la fuente original y solo cambia las letras buscadas. Si algo ajeno a la edición fuera a cambiar, la operación falla y no genera el archivo. Lo que hubo que ajustar llega en `warnings`, como mensajes, y en `warning_details`, con esta forma:
 
@@ -102,6 +102,14 @@ Acciones disponibles: `replace_text`, `add_text`, `highlight`, `underline`, `str
 | `text_in_metadata` | El texto censurado también aparece en los metadatos o marcadores |
 
 `redact` elimina el contenido, no solo lo cubre. Se ejecuta antes que las demás ediciones, se comprueba en el archivo generado y falla si no encuentra el texto. No reconoce texto dentro de imágenes: en documentos escaneados hay que indicar el área o usar antes `run_ocr_pdf`.
+
+Para cambiar una imagen que ya está en el PDF, `inspect_pdf` devuelve en cada página `image_list`, con el `id`, la posición y las apariciones de hasta 50 imágenes. `blocked` indica lo que no se puede hacer con una imagen y el motivo.
+
+- `edit_image` recibe `page` e `image` y cambia lo que se indique: `x`, `y`, `width`, `height`, `rotate` (grados en sentido horario), `flip` (`horizontal`, `vertical` o `both`), `opacity` (0 a 1) y `crop` (fracciones que se quitan de cada lado, por ejemplo `{ "left": 0.1 }`). El recorte elimina los píxeles ocultos de esa imagen.
+- `replace_image` recibe además `image_path` y `fit`: `fit` conserva la imagen completa, `fill` llena el espacio y `stretch` la deforma.
+- `delete_image` la quita.
+
+Si la misma imagen aparece varias veces, solo cambia la indicada. Con `all: true` cambian todas; mover y cambiar de tamaño se hace una por una.
 
 ### Documentos escaneados, comparación y tablas
 

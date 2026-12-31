@@ -432,7 +432,10 @@ class PageTextEditor:
         wanted = {(round(x * 10), round(y * 10)): (x, y) for x, y in origins}
         result: dict[tuple[float, float], float] = {}
         try:
-            for block in self.page.get_textpage(flags=fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES).this:
+            # The blocks point into the text page without keeping it alive, so it needs a name of its own:
+            # iterating over a temporary one reads freed memory and can crash the process.
+            text_page = self.page.get_textpage(flags=fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES).this
+            for block in text_page:
                 if block.m_internal.type != 0:
                     continue
                 for line in block:

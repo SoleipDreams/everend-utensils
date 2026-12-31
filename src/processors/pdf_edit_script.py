@@ -29,6 +29,9 @@ _PAGE = {"type": "integer", "minimum": 1, "description": "Página del documento 
 _PAGES = {"type": "string", "description": "Páginas originales, por ejemplo «1-3,5». Si se omite, se usan todas."}
 _COLOR = {"type": "string", "description": "Color hexadecimal, por ejemplo #cc0000."}
 _AREA = {"page": _PAGE, "x": _NUMBER, "y": _NUMBER, "width": _SIZE, "height": _SIZE}
+_LISTED_IMAGES = 50
+_IMAGE = {"type": "string", "minLength": 1, "description": "Identificador de la imagen en su página, por ejemplo image-d0."}
+_ALL = {"type": "boolean", "default": False, "description": "Aplica el cambio a todas las apariciones de esa imagen en el documento."}
 
 # acción -> (descripción, campos, grupos de campos obligatorios: basta con cumplir uno)
 ACTIONS: dict[str, tuple[str, dict[str, Any], tuple[tuple[str, ...], ...]]] = {
@@ -56,6 +59,23 @@ ACTIONS: dict[str, tuple[str, dict[str, Any], tuple[tuple[str, ...], ...]]] = {
         {**_AREA, "image_path": {**_TEXT, "description": "Ruta absoluta de la imagen, también en una carpeta aprobada."}},
         (("page", "x", "y", "width", "height", "image_path"),),
     ),
+    "edit_image": (
+        "Cambia una imagen existente en su sitio. Consulta su identificador con inspect_pdf. "
+        "x, y, width y height la mueven o cambian de tamaño; el resto se aplica sobre su lugar actual.",
+        {**_AREA, "image": _IMAGE, "all": _ALL,
+         "rotate": {"type": "number", "description": "Grados en sentido horario."},
+         "flip": {"type": "string", "enum": ["horizontal", "vertical", "both"]},
+         "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+         "crop": {"type": "object", "description": "Parte que se elimina de cada lado (left, top, right, bottom), de 0 a 1 respecto a la imagen completa."}},
+        tuple(("page", "image", change) for change in ("x", "y", "width", "height", "rotate", "flip", "opacity", "crop")),
+    ),
+    "replace_image": (
+        "Sustituye una imagen existente por un archivo, en el mismo lugar y capa. fit la muestra entera, fill llena el hueco recortando lo que sobra y stretch la deforma.",
+        {"page": _PAGE, "image": _IMAGE, "all": _ALL, "image_path": {**_TEXT, "description": "Ruta absoluta de la imagen, también en una carpeta aprobada."},
+         "fit": {"type": "string", "enum": ["fit", "fill", "stretch"], "default": "fit"}},
+        (("page", "image", "image_path"),),
+    ),
+    "delete_image": ("Elimina una imagen existente.", {"page": _PAGE, "image": _IMAGE, "all": _ALL}, (("page", "image"),)),
     "add_note": ("Añade un comentario emergente.", {"page": _PAGE, "x": _NUMBER, "y": _NUMBER, "text": _TEXT}, (("page", "x", "y", "text"),)),
     "add_link": (
         "Convierte un texto o un área en un enlace web.",
@@ -153,6 +173,8 @@ class PDFEditScript:
                     raise ValueError(f"{where} ({action}): «{name}» no puede estar vacío.")
                 if schema["type"] in {"integer", "number"} and value < schema.get("minimum", value):
                     raise ValueError(f"{where} ({action}): «{name}» debe ser {schema['minimum']} o más.")
+                if schema["type"] == "number" and value > schema.get("maximum", value):
+                    raise ValueError(f"{where} ({action}): «{name}» debe ser {schema['maximum']} o menos.")
                 if name == "items":
                     previous = 0
                     for entry in value:
@@ -191,6 +213,7 @@ class PDFEditScript:
         # puede volver a escribir un texto que se pidió eliminar.
         with tempfile.TemporaryDirectory(prefix="everend-edit-") as workspace:
             current = source
+            self._source = source
             for position, stage in enumerate((redactions, others)):
                 if not stage:
                     continue
@@ -297,6 +320,19 @@ class PDFEditScript:
                         {"font_size": size, "color": edit.get("color", "#000000"), "align": edit.get("align", "left")})
                 elif action == "add_image":
                     add(edit["page"] - 1, "image", {key: edit[key] for key in ("x", "y", "width", "height")}, {"path": edit["image_path"], "keep_proportion": True}, {})
+                elif action in {"edit_image", "replace_image", "delete_image"}:
+                    image = self._image(source, inspection, edit, where)
+                    matches = image["occurrences"] if edit.get("all") else 1
+                    payload = {"image_id": image["id"], "original_bounds": image["bounds"], "scope": "all" if edit.get("all") else "one"}
+                    if action == "delete_image":
+                        payload["action"] = "delete"
+                    elif action == "replace_image":
+                        payload.update(action="replace", path=edit["image_path"], fit=edit.get("fit", "fit"))
+                    else:
+                        payload.update({key: edit[key] for key in ("opacity", "crop") if key in edit}, action="move",
+                                       flip_x=edit.get("flip") in {"horizontal", "both"}, flip_y=edit.get("flip") in {"vertical", "both"})
+                    add(edit["page"] - 1, "edit_image", {key: edit.get(key, image["bounds"][key]) for key in ("x", "y", "width", "height")}, payload, {})
+                    objects[-1]["rotation"] = edit.get("rotate", 0)
                 elif action == "add_note":
                     add(edit["page"] - 1, "note", {"x": edit["x"], "y": edit["y"], "width": 20, "height": 20}, {"text": edit["text"]}, {})
                 elif action == "add_signature_field":
@@ -347,6 +383,15 @@ class PDFEditScript:
             # Nadie puede elegir aquí: las firmas que se invalidan se quitan de la copia y se informa de quién eran.
             "export_options": {"optimize": True, "allow_font_fallback": True, "signatures": "remove"},
         }
+
+    def _image(self, source: Path, inspection: dict[str, Any], edit: dict[str, Any], where: str) -> dict[str, Any]:
+        # Los identificadores son los del original, aunque una censura previa haya reescrito la página.
+        original = inspection if source == self._source else PDFEditorProcessor().inspect(self._source)
+        images = original["pages"][edit["page"] - 1]["image_blocks"]
+        found = next((image for image in images if image["id"] == edit["image"]), None)
+        if found is None:
+            raise ValueError(f"{where}: la página {edit['page']} no tiene la imagen «{edit['image']}». Disponibles: {', '.join(image['id'] for image in images[:20]) or 'ninguna'}.")
+        return found
 
     @staticmethod
     def _add_form_values(forms: list[dict[str, Any]], values: dict[str, Any], add: Callable[..., None]) -> None:
@@ -511,6 +556,12 @@ def inspect_for_agent(path: Path, pages: str = "", include_text: bool = True, ma
         for index in selected:
             page = details["pages"][index]
             entry: dict[str, Any] = {"page": index + 1, "width": round(page["width"], 1), "height": round(page["height"], 1), "rotation": page["rotation"], "images": len(document[index].get_images())}
+            if page["image_blocks"]:
+                entry["image_list"] = [
+                    {"id": image["id"], **{key: round(value, 1) for key, value in image["bounds"].items()}, "occurrences": image["occurrences"],
+                     **({"blocked": sorted(image["blocked_actions"])} if image["blocked_actions"] else {})}
+                    for image in page["image_blocks"][:_LISTED_IMAGES]
+                ]
             if include_text:
                 text = document[index].get_text().strip()
                 if len(text) > remaining and result:

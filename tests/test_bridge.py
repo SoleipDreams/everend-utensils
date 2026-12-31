@@ -1,5 +1,6 @@
 """Pruebas del contrato que consumirá la futura interfaz Tauri."""
 
+import base64
 import io
 import json
 import os
@@ -95,6 +96,23 @@ class BridgeProtocolTests(unittest.TestCase):
         self.assertEqual(result["preview"]["width"], 1800)
         self.assertEqual(result["preview"]["height"], 1200)
         self.assertTrue(result["preview"]["data_uri"].startswith("data:image/jpeg;base64,"))
+
+    def test_preview_image_is_upright_when_the_photo_says_how_to_turn_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "phone.jpg"
+            exif = Image.Exif()
+            exif[0x0112] = 6
+            Image.new("RGB", (400, 200), "#127d98").save(image_path, exif=exif)
+            output = io.StringIO()
+            server = BridgeServer()
+            server._protocol_stdout = output
+
+            server.handle({"id": "image-preview", "command": "preview_image", "input_file": str(image_path)})
+
+        preview = json.loads(output.getvalue())["preview"]
+        self.assertEqual((preview["width"], preview["height"]), (200, 400))
+        with Image.open(io.BytesIO(base64.b64decode(preview["data_uri"].split(",", 1)[1]))) as shown:
+            self.assertLess(shown.width, shown.height)
 
     def test_audio_dependency_response_keeps_the_request_id(self):
         output = io.StringIO()

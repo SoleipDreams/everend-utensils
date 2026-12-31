@@ -22,7 +22,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from ..core.models import CancellationToken
 from ..core.job_queue import JobManager, JobStore, recover_abandoned_jobs
@@ -431,8 +431,9 @@ class BridgeServer:
 
         try:
             with Image.open(input_file) as source:
-                width, height = source.size
-                preview = source.copy()
+                # Igual que en el PDF exportado: la foto se muestra derecha.
+                preview = ImageOps.exif_transpose(source)
+                width, height = preview.size
                 resampling = getattr(getattr(Image, "Resampling", Image), "LANCZOS", getattr(Image, "LANCZOS", 1))
                 preview.thumbnail((1400, 900), resampling)
                 if "A" in preview.getbands():
