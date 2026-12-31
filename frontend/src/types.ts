@@ -10,6 +10,8 @@ export type Tool = {
   max_files: number | null;
   batch_mode?: "each" | "combine" | "compare" | "single";
   parameters: string[];
+  /** The tool first proposes what it would do, and applies only what the person confirms. */
+  review?: boolean;
   output_formats?: string[];
   accepts_multiple_urls?: boolean;
   dependency_hint: string | null;

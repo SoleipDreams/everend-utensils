@@ -77,6 +77,13 @@ export async function startOperation(
   });
 }
 
+/** Starts the analysis of a tool that proposes before acting. The proposal arrives as an event with this id. */
+export async function requestPlan(id: string, operationId: string, inputFiles: string[], parameters: Record<string, unknown>): Promise<BridgeResponse> {
+  return invoke<BridgeResponse>("start_operation", {
+    request: { id, command: "plan_operation", operation_id: operationId, input_files: inputFiles, parameters },
+  });
+}
+
 export async function cancelOperation(requestId: string): Promise<BridgeResponse> {
   return invoke<BridgeResponse>("cancel_operation", { requestId });
 }
