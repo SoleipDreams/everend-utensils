@@ -35,6 +35,7 @@ import { NO_PROTECTION, protectionError, ProtectionSettings, toEncryption } from
 import { checkSignatures, NO_SIGNING, signingError, SigningSummary, stampObject, toSignature, useSignatureCheck, type Signing } from "./SigningSettings";
 import { signatureCopy } from "../signatures/copy";
 import { describeSignature } from "../signatures/SignatureList";
+import { localizeSigningError } from "../signatures/signingCopy";
 import { currentBookmarks } from "./bookmarks";
 import { layoutPages, pageAt, type PageLayout } from "./pageLayout";
 import { loadImportedPdf, releaseSources } from "./sources";
@@ -396,7 +397,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
       const running = activeExport.current;
       if (!running || payload.id !== running.id) return;
       if (payload.type === "progress") setExportProgress(Number(payload.value || 0));
-      if (payload.type === "error") { setExporting(false); setError(payload.reason || c.exportFailed); }
+      if (payload.type === "error") { setExporting(false); setError(payload.reason ? localizeSigningError(payload.reason, language) : c.exportFailed); }
       if (payload.type === "result" && payload.ok) {
         setExporting(false);
         setExportOpen(false);

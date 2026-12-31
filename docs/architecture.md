@@ -30,6 +30,10 @@ Cada definición indica cómo trata varios archivos con `batch_mode`:
 
 `agent_only` oculta una operación de las interfaces gráficas y la mantiene en MCP y en la CLI. Es el caso de `edit_pdf`, porque las personas usan el editor visual.
 
+`person_only` hace lo contrario: reserva una operación para una persona. Es el caso de `sign_pdf`. El MCP y la CLI no la ofrecen, y `OperationService` y `JobManager` la rechazan si la petición no llega de la aplicación (`from_person`). La cola tampoco ejecuta un trabajo de ese tipo que otro proceso haya escrito en ella.
+
+`windows_certificates.py` firma con los certificados instalados en Windows, incluidos los de una tarjeta o un token con su controlador. La clave no sale de Windows, que es quien pide el PIN. Listarlos no abre ninguna clave ni usa la red. Las pruebas usan almacenes en memoria y nunca el del equipo.
+
 Los nombres de salida se piden a `available_path` o `available_folder` (`src/utils/file_manager.py`), que nunca reemplazan un archivo existente.
 
 Las operaciones deben recibir `Path`, devolver `Path` o datos serializables y lanzar errores accionables. Las dependencias pesadas o opcionales deben cargarse de forma diferida.

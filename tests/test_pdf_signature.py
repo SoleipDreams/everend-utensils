@@ -365,7 +365,7 @@ class Signing(SignatureCase):
         self._signed()
         self.assertEqual((self.result["signature"]["profile"], self.result["signature"]["warnings"]), ("PAdES-B-B", []))
         authority = signers.SimpleSigner.load_pkcs12(str(BETO), passphrase=PASSWORD.encode())
-        with mock.patch.object(timestamps, "HTTPTimeStamper", lambda url: timestamps.DummyTimeStamper(authority.signing_cert, authority.signing_key)):
+        with mock.patch.object(pdf_signature, "_timestamp_client", lambda url: timestamps.DummyTimeStamper(authority.signing_cert, authority.signing_key)):
             for url, warnings in (("https://tsa.invalid", []), ("http://tsa.invalid", ["tsa_unencrypted"])):
                 output = self._signed(tsa_url=url)
                 self.assertEqual((self.result["signature"]["profile"], self.result["signature"]["warnings"]), ("PAdES-B-T", warnings))

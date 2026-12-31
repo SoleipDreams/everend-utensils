@@ -1,0 +1,27 @@
+/* Certificates of Windows and the tool that signs several files. The editor and the tools name their colours differently. */
+.certificate-picker { display: grid; gap: 9px; min-width: 0; --line: var(--border, var(--batch-border)); --soft: var(--muted, var(--batch-muted)); --mark: var(--accent, var(--batch-accent)); color: var(--ink, var(--batch-ink)); font-size: 12px; }
+.certificate-picker-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.certificate-note { margin: 0; color: var(--muted, var(--batch-muted)); font-size: 12px; line-height: 1.45; }
+.certificate-note:empty { display: none; }
+.certificate-list { display: grid; gap: 6px; max-height: 260px; overflow-y: auto; }
+.certificate-picker label.certificate-option { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; color: inherit; font-weight: 500; text-transform: none; cursor: pointer; }
+.certificate-picker label.certificate-option:has(input:checked) { border-color: var(--mark); }
+.certificate-picker label.certificate-option:focus-within { outline: 2px solid var(--mark); outline-offset: 1px; }
+.certificate-picker label.certificate-option.disabled { opacity: .62; cursor: not-allowed; }
+.certificate-picker .certificate-option input { flex: 0 0 auto; width: 16px; height: 16px; min-height: 0; margin: 1px 0 0; padding: 0; accent-color: var(--mark); }
+.certificate-option span { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.certificate-option small { color: var(--soft); font-size: 11px; }
+.certificate-caution, .certificate-option small.certificate-caution { margin: 0; color: var(--warning-text, var(--batch-error)); font-size: 12px; }
+.certificate-help { display: grid; gap: 5px; margin: 0; padding-left: 18px; color: var(--soft); line-height: 1.45; }
+.certificate-picker summary, .sign-panel summary { cursor: pointer; font-size: 12px; font-weight: 700; }
+.certificate-picker details[open] summary, .sign-panel details[open] summary { margin-bottom: 8px; }
+
+.config-form.sign-panel { grid-template-columns: 1fr; gap: 16px; color: var(--batch-ink); text-align: left; }
+.sign-panel fieldset { display: grid; gap: 11px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.sign-panel legend { margin-bottom: 9px; padding: 0; font-size: 13px; font-weight: 700; }
+.sign-panel fieldset:nth-of-type(2) legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.sign-panel .secondary-button { justify-self: start; }
+.sign-panel .batch-check { align-items: center; }
+.sign-panel .batch-check:has(small) { align-items: flex-start; }
+.sign-panel-group { display: grid; gap: 11px; }
+.sign-panel-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }

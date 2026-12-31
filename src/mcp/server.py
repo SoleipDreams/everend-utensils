@@ -239,6 +239,7 @@ def _json_parameter_name(operation_id: str, parameter: str) -> str:
 
 def operation_tool(operation_id: str) -> dict[str, Any]:
     definition = OperationRegistry.get(operation_id)
+    OperationRegistry.require_person(operation_id, False)
     properties: dict[str, Any] = {}
     required: list[str] = []
     if operation_id == "youtube_download":
@@ -290,11 +291,7 @@ def operation_tool(operation_id: str) -> dict[str, Any]:
 
 
 def all_mcp_tools() -> list[dict[str, Any]]:
-    operations = [
-        operation_tool(definition.operation_id)
-        for definition in OperationRegistry.all()
-        if definition.execution_mode == "batch"
-    ]
+    operations = [operation_tool(definition.operation_id) for definition in OperationRegistry.for_agents()]
     return operations + list(MANAGEMENT_TOOLS)
 
 
