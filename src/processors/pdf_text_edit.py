@@ -978,7 +978,9 @@ class PageTextEditor:
         for frame in frames:
             # Text inside a frame, a cell or a coloured background stays inside it.
             if frame.x0 <= text.x0 + 1 and frame.y0 <= top + size * 0.5 and frame.y1 >= low - size * 0.5 and frame.x1 > text.x0 + size:
-                left, right, bottom = max(left, frame.x0 + 2), min(right, frame.x1 - 2), min(bottom, frame.y1 - size * 0.1)
+                # The border of a whole page needs more room than that of a cell.
+                margin = max(2.0, min(size * 0.5, frame.width * 0.02))
+                left, right, bottom = max(left, frame.x0 + margin), min(right, frame.x1 - margin), min(bottom, frame.y1 - size * 0.1)
             else:
                 solid.append(frame)
         for box in solid:

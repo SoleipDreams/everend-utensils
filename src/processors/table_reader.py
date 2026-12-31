@@ -77,12 +77,9 @@ def _separator(text: str) -> str:
             sizes = [len(row) for _, row in zip(range(60), csv.reader(io.StringIO(lines), delimiter=candidate)) if any(cell.strip() for cell in row)]
         except csv.Error:
             continue
-        if not sizes:
-            continue
-        # La cabecera dice cuántas columnas hay; una coma decimal o dentro de un texto no la divide.
-        header = sizes[0]
-        same = sum(size == header for size in sizes) / len(sizes)
-        score = same * header if header > 1 else 0.0
+        # Encima de los títulos puede haber una línea suelta, y una coma decimal no divide todas las filas igual.
+        common = max(set(sizes), key=lambda size: (sizes.count(size), size), default=1)
+        score = sizes.count(common) / len(sizes) * common if common > 1 else 0.0
         if score > best_score:
             best, best_score = candidate, score
     return best

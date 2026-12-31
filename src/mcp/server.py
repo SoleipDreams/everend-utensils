@@ -116,6 +116,20 @@ MANAGEMENT_TOOLS = (
 )
 
 
+_SERIES_PARAMETERS: dict[str, dict[str, Any]] = {
+    "table": {"type": "string", "minLength": 1, "description": "Ruta absoluta de la tabla .xlsx o .csv, también en una carpeta aprobada. La primera fila con datos tiene los títulos de las columnas."},
+    "sheet": {"type": "string", "description": "Hoja del libro de Excel. Si se omite, la primera visible."},
+    "matching": {
+        "type": "object",
+        "description": "Pares dato de la plantilla: columna de la tabla, por ejemplo {\"nombre\": \"Nombre completo\"}. \"\" deja el dato en blanco y null conserva lo que tiene la plantilla. "
+        "Lo que no indiques se une por el nombre, sin distinguir mayúsculas, acentos ni espacios.",
+    },
+    "rows": {"type": "string", "description": "Números de fila de la tabla, por ejemplo «2-10,15». Si se omite, todas."},
+    "name_pattern": {"type": "string", "description": "Nombre de los archivos, por ejemplo «Constancia {nombre}». Admite cualquier columna, {fila} y {plantilla}."},
+    "join": {"type": "boolean", "default": False, "description": "true reúne todos los documentos en un solo PDF en lugar de crear uno por fila."},
+}
+
+
 def _parameter_property(operation_id: str, name: str) -> dict[str, Any]:
     if name == "url":
         return {"type": "string", "description": "Enlaces de video autorizados, separados por espacios o saltos de línea."}
@@ -147,6 +161,8 @@ def _parameter_property(operation_id: str, name: str) -> dict[str, Any]:
         return {"type": "boolean", "default": name == "allow_print", "description": {"allow_print": "Permite imprimir.", "allow_copy": "Permite copiar texto e imágenes.", "allow_modify": "Permite modificar, comentar y rellenar."}[name]}
     if name == "edits":
         return edits_schema()
+    if operation_id == "fill_series":
+        return _SERIES_PARAMETERS[name]
     if name == "page_ranges":
         return {"type": "string", "description": "Rangos separados por comas; cada uno genera un archivo. Ejemplo: 1-3,5,8-. Tiene prioridad sobre pages_per_file."}
     if name == "compression":
@@ -194,6 +210,7 @@ def _required_parameters(operation_id: str) -> set[str]:
         "protect_pdf": {"allow_print", "allow_copy", "allow_modify"},
         "enhance_image": {"scale", "tile_size"},
         "audio_to_text": {"language"},
+        "fill_series": {"sheet", "matching", "rows", "name_pattern", "join"},
     }
     return set(OperationRegistry.get(operation_id).parameters) - optional.get(operation_id, set())
 
@@ -308,8 +325,8 @@ def _job_summary(job: dict[str, Any]) -> dict[str, Any]:
     ]
     if notes:
         summary["details"] = notes
-    if not items:
-        summary.update({key: metadata[key] for key in ("warnings", "removed_signatures") if metadata.get(key)})
+    if not notes:
+        summary.update({key: metadata[key] for key in ("plan", "warnings", "removed_signatures") if metadata.get(key)})
     if job["operation_id"] == "compare_pdfs" and "identical" in metadata:
         summary["comparison"] = {key: value for key, value in metadata.items() if key not in {"operation_id", "label"}}
     if job.get("error"):
@@ -472,6 +489,10 @@ def create_server(store: Optional[JobStore] = None):
                 json_name = _json_parameter_name(operation_id, parameter)
                 if json_name in arguments:
                     parameters[parameter] = arguments[json_name]
+            if definition.review and arguments.get("preview_only"):
+                parameters["preview_only"] = True
+            if operation_id == "fill_series":
+                parameters["table"] = str(jobs.approved_file(parameters["table"]))
             if operation_id == "youtube_download":
                 urls = VideoDownloader.split_urls(str(parameters.get("url") or ""))
                 if not urls:

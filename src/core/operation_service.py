@@ -14,6 +14,7 @@ from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
 from ..processors.pdf_tools import PDFTools
 from ..processors.pdf_edit_script import PDFEditScript, review_for_agent
+from ..processors.pdf_series import run_series
 from ..processors.pdf_signature import inspect_signatures, removal_details
 from ..processors.video_downloader import VideoDownloader
 from ..processors.video_converter import AUDIO_OUTPUT_CODECS, VideoConverter
@@ -120,6 +121,10 @@ class OperationService:
         elif operation == "images_to_pdf":
             output = self._output("pdf", "imagenes", "pdf", ".pdf")
             outputs = [self.pdf_processor.images_to_pdf(files, output)]
+        elif operation == "fill_series":
+            outputs, details = run_series(files[0], params, lambda: self._output_folder("pdf", f"{files[0].stem}_serie"),
+                                          lambda value: self._report(progress_callback, 10 + int(value * 0.88)), lambda message: self._report_status(status_callback, message), token)
+            metadata.update(details)
         elif operation == "crop_image":
             output = self._output("image", files[0].stem, "recortado", files[0].suffix)
             outputs = [self.image_processor.crop_image(files[0], output, int(params["x"]), int(params["y"]), int(params["width"]), int(params["height"]))]
