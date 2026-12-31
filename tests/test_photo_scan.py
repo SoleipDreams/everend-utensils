@@ -1,11 +1,16 @@
 """Escanear con el celular: esquinas, limpieza, orden, privacidad y fallos, con fotos inventadas."""
 
+import asyncio
 import base64
+import contextlib
+import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import cv2
@@ -16,9 +21,11 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from scan_samples import CASES, corner_error, draw_page, take_photo, without_document
+from src.agent_cli import main as cli
+from src.core.job_queue import JobStore
 from src.core.models import CancellationToken, OperationRequest
 from src.core.operation_service import OperationService
-from src.mcp.server import _job_summary, _validate_arguments, operation_tool
+from src.mcp.server import _job_summary, _validate_arguments, create_server, operation_tool
 from src.processors import photo_scan
 from src.processors.ocr_engine import OcrUnavailable, OcrWord
 from src.processors.photo_scan_clean import clean_colour, read_paper
@@ -308,6 +315,47 @@ class ProposalTests(ScanCase):
         self.assertNotIn("base64", json.dumps(result.metadata))
         job = {"id": "1", "operation_id": "scan_photos", "status": "completed", "progress": 100, "output_files": [], "metadata": result.metadata}
         self.assertEqual(len(_job_summary(job)["plan"]["photos"]), 1)
+
+    def test_the_command_line_can_ask_for_the_proposal_only(self):
+        path, _ = self.photo()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+            code = cli(["run", "scan_photos", str(path), "--set", "preview_only=true", "--set", "recognize_text=false", "--output", str(self.folder / "cli"), "--json"])
+        answer = json.loads(output.getvalue())
+        self.assertEqual((code, answer["output_files"], len(answer["metadata"]["plan"]["photos"])), (0, [], 1))
+        self.assertEqual(list((self.folder / "cli").rglob("*.pdf")), [])
+
+    def test_an_agent_can_ask_for_the_proposal_and_then_for_the_pdf(self):
+        path, _ = self.photo()
+        store = JobStore(self.folder / "jobs.db")
+        store.add_approved_folder(path.parent)
+        enqueue = store.enqueue
+        store.enqueue = lambda *args: enqueue(*args[:5], self.folder / "mcp", True)
+        server, manager = create_server(store)
+        self.addCleanup(manager.shutdown)
+        handler = server.get_request_handler("tools/call").handler
+
+        def call(**arguments):
+            arguments = {"input_files": [str(path)], "recognize_text": False, "wait_seconds": 30, **arguments}
+            return json.loads(asyncio.run(handler(None, SimpleNamespace(name="run_scan_photos", arguments=arguments))).content[0].text)
+
+        proposal = call(preview_only=True)
+        self.assertEqual(proposal["status"], "completed", proposal)
+        self.assertEqual(len(proposal["plan"]["photos"]), 1)
+        self.assertEqual(list((self.folder / "mcp").rglob("*.pdf")), [])
+        self.assertEqual(call()["status"], "completed")
+        self.assertEqual(len(list((self.folder / "mcp").rglob("*.pdf"))), 1)
+
+    def test_the_engine_starts_without_numpy_and_opencv(self):
+        code = (
+            "import sys; sys.modules['numpy'] = None; sys.modules['cv2'] = None\n"
+            "from pathlib import Path\nimport src.core.operation_service\nfrom src.core.plans import plan_operation\n"
+            "try: plan_operation('scan_photos', [Path(sys.argv[1])], {})\n"
+            "except RuntimeError as error: print('plain:', error)\n"
+        )
+        path, _ = self.photo()
+        done = subprocess.run([sys.executable, "-X", "utf8", "-c", code, str(path)], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, encoding="utf-8")
+        self.assertIn("plain:", done.stdout, done.stderr)
 
     def test_agents_can_send_only_the_files(self):
         schema = operation_tool("scan_photos")["input_schema"]

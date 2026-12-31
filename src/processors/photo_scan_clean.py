@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - la edición ligera no lo incluye; se explica al usar la herramienta
+    np = None
 
 
 _WORK = 640
@@ -95,6 +98,17 @@ def clean_colour(image: np.ndarray, paper: Paper, keep_tint: bool = False) -> np
     if not has_colour(result):
         return cv2.cvtColor(result, cv2.COLOR_BGR2GRAY)
     return result
+
+
+def clean_rim(image: np.ndarray) -> None:
+    """Quita el hilo de mesa que queda en el canto, solo donde justo al lado hay papel en blanco."""
+    rim = max(2, round(max(image.shape[:2]) / 400))
+    for view in (image, image[::-1], image.swapaxes(0, 1), image[:, ::-1].swapaxes(0, 1)):
+        beside = view[rim:rim * 3]
+        blank = beside.min(axis=0) > 225
+        if blank.ndim == 2:
+            blank = blank.all(axis=1)
+        view[:rim, blank] = 255
 
 
 def has_colour(image: np.ndarray) -> bool:

@@ -153,6 +153,26 @@ Con `--json`, la salida estándar contiene un único objeto JSON y el progreso v
 
 Códigos de salida: `0` todo correcto, `1` la operación falló, `2` argumentos no válidos y `3` lote parcial, con algunos archivos fallidos.
 
+### Escanear fotos de documentos
+
+`run_scan_photos` convierte fotos en un PDF. Basta con indicar los archivos:
+
+```json
+{ "input_files": ["C:\\Fotos\\contrato_1.jpg", "C:\\Fotos\\contrato_2.jpg"] }
+```
+
+Si no se ven los cuatro bordes de la hoja, usa la foto completa y lo cuenta en `warnings`. Para revisar antes, `preview_only: true` devuelve por foto las esquinas (`corners`), la seguridad (`confidence`), si conviene revisarla (`needs_review`), el modo y el giro. Lo que haga falta corregir se envía en `photos`, y el orden de las páginas en `order`:
+
+```json
+{
+  "input_files": ["C:\\Fotos\\a.jpg", "C:\\Fotos\\b.jpg"],
+  "order": ["b.jpg", "a.jpg"],
+  "photos": [{ "file": "a.jpg", "corners": [[0.1, 0.08], [0.92, 0.1], [0.9, 0.95], [0.07, 0.93]], "rotation": 0, "mode": "bw" }]
+}
+```
+
+Las esquinas son fracciones de la foto derecha, desde la de arriba a la izquierda y en el sentido del reloj. Los metadatos del teléfono, como la ubicación, no pasan al PDF.
+
 ## Archivos y cola
 
 1. Abre **Configuración → MCP**.

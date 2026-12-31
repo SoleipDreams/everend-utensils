@@ -13,12 +13,15 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 import fitz
-import numpy as np
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - la edición ligera no lo incluye; se explica al usar la herramienta
+    np = None
 from PIL import Image, UnidentifiedImageError
 
 from .ocr_engine import OcrSession, OcrUnavailable, OcrWord
 from .pdf_tools import PDFTools
-from .photo_scan_clean import clean_colour, clean_ink, read_paper, skew_angle
+from .photo_scan_clean import clean_colour, clean_ink, clean_rim, read_paper, skew_angle
 from .photo_scan_detect import CROP_CONFIDENCE, FULL_PHOTO, SURE_CONFIDENCE, find_sheet, order_corners, plane_axes, text_lines
 
 
@@ -275,6 +278,8 @@ def process_photo(
     flat = _limit_pixels(flat, kind, mode)
     if mode == "color":
         flat = clean_colour(flat, read_paper(flat), keep_tint=kind == "card")
+        if found and kind != "card":
+            clean_rim(flat)
     elif mode == "bw":
         flat = clean_ink(flat, read_paper(flat))
     return Page(flat, corners, confidence, found, mode, kind, rotation, width, height, notes)

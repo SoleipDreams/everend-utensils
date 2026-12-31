@@ -7,7 +7,10 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Any, Optional
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - la edición ligera no lo incluye; se explica al usar la herramienta
+    np = None
 
 
 _WORK = 800  # Lado mayor de la copia en la que se buscan los bordes.

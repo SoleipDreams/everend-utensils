@@ -503,6 +503,8 @@ def create_server(store: Optional[JobStore] = None):
                 json_name = _json_parameter_name(operation_id, parameter)
                 if json_name in arguments:
                     parameters[parameter] = arguments[json_name]
+            if arguments.get("preview_only"):
+                parameters["preview_only"] = True
             if operation_id == "youtube_download":
                 urls = VideoDownloader.split_urls(str(parameters.get("url") or ""))
                 if not urls:
