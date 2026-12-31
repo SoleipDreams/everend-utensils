@@ -48,6 +48,8 @@ Antes de separar estas funciones, definir un registro local común de trabajo co
 
 Hecho: organizador de páginas, rangos al dividir, censura permanente, búsqueda y reemplazo, edición de imágenes, opciones de documento, OCR, contraseñas y permisos, marcadores, anotaciones existentes, vista continua, comparación de versiones y tablas a Excel.
 
+Las etapas del editor visual están en el [plan del editor](editor-plan.md); la primera está hecha.
+
 Pendiente, por orden sugerido:
 
 1. Varios documentos en pestañas.
@@ -59,10 +61,12 @@ Límites conocidos del editor:
 
 - El texto que se edita sobre una página escaneada usa una fuente parecida, porque la original no se puede recuperar.
 - El OCR depende de la calidad del escaneado. En Windows usa los idiomas instalados en el sistema.
-- Las imágenes incrustadas directamente en la página se pueden reemplazar o borrar, pero no mover.
+- El texto inclinado o vertical no se puede cambiar todavía.
+- El texto centrado no se vuelve a centrar al cambiar de largo.
+- El árabe, el hebreo, el tailandés y otras escrituras que unen o reordenan letras se exportan con un aviso para revisar el espaciado.
 - La censura no reconoce texto dentro de imágenes: hay que marcar el área.
 - Eliminar una anotación elimina también sus respuestas.
-- Cifrar un PDF o cambiar sus marcadores invalida las firmas digitales anteriores.
+- Editar, cifrar o cambiar los marcadores de un PDF firmado invalida sus firmas. La copia se exporta sin ellas y se informa de quién eran.
 - Un PDF que se abre con contraseña se exporta sin ella si no se elige una nueva; el editor lo avisa.
 
 ### Imágenes

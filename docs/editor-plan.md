@@ -29,7 +29,7 @@ Valores propuestos mientras no se indique otra cosa:
 - Las firmas que una edición invalida se quitan de la copia y se informa de quién eran. Nunca se copia ni se imita la firma de otra persona.
 - Una IA puede revisar firmas y preparar una firma, pero solo una persona firma, desde la app.
 
-## Etapa 1: que nada se pierda
+## Etapa 1: que nada se pierda (hecha)
 
 Cuatro bloques en paralelo, cada uno en su rama.
 

@@ -29,13 +29,19 @@
 - «Guardar como» puede proteger la copia con contraseña y permisos.
 - Vista continua de páginas. La búsqueda incluye los textos añadidos y reemplazar conserva las líneas cortas del párrafo.
 - Las páginas escaneadas ofrecen reconocer su texto. Al editarlo, el texto nuevo sustituye también los píxeles del escaneado.
+- **Texto:** cambiar una palabra ya no borra las líneas vecinas ni los enlaces. Se reutilizan las fuentes incrustadas y, si les falta una letra, solo esa cambia de fuente. Si algo ajeno a la edición fuera a cambiar, la exportación se detiene.
+- **Imágenes:** se editan en su sitio, sin cambiar su capa, su color ni el peso del archivo. Se admiten WebP y la orientación de las fotos.
+- **Firmas:** al exportar un PDF firmado se muestra qué firmas invalidan los cambios, y se elige entre quitarlas, volver a firmar o cancelar. Si no se cambió nada, se conservan. Nueva herramienta «Revisar firmas».
+- **Manejo:** un clic coloca el cursor, Tab pasa al párrafo siguiente y Escape cancela. Las imágenes se arrastran en un gesto y mantienen sus proporciones. Reemplazar permite revisar cada resultado.
+- **Avisos:** después de exportar se indica qué hubo que ajustar y en qué página. El texto inclinado o vertical explica por qué no se puede cambiar todavía.
 - El texto editado conserva su línea base e interlineado. Las fuentes estándar sin incrustar ya no bloquean la exportación.
 
 ### IA y automatización
 
 - Nuevas herramientas MCP `inspect_pdf`, `run_edit_pdf` y `wait_for_job`, y procesamiento de carpetas completas.
 - Nuevo comando `everend` con salida JSON.
-- `run_edit_pdf` puede reemplazar los marcadores del documento.
+- `run_edit_pdf` puede reemplazar los marcadores del documento, cambiar imágenes existentes y preparar campos de firma. Una IA puede revisar firmas, pero no firmar.
+- Los avisos llegan también en `warning_details`, con página, objeto y código.
 
 ### Idiomas
 
