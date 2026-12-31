@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { Crop, ImageOff, ImagePlus, Link2, Link2Off, Ratio, RotateCcw, Trash2 } from "lucide-react";
 import { annotationTypeLabel, objectTypeLabel, type EditorLabels } from "./labels";
 import { boundsChanges } from "./gestures";
+import { styleChanges } from "./textFormat";
 import type { TextRun } from "./textEdits";
 import type { PdfAnnotation, PdfBounds, PdfDocumentOperations, PdfEditorObject, PdfInspection, PdfPageDescriptor } from "./types";
 
@@ -31,7 +32,7 @@ export function ObjectProperties({ object, onChange, onDelete, onRevert, onRepla
     const other = linked ? { [key === "width" ? "height" : "width"]: Math.max(0.5, key === "width" ? value * height / width : value * width / height) } : {};
     onChange(boundsChanges(object, { ...object.bounds, [key]: value, ...other }), `size-${key}`);
   };
-  const updateStyle = (changes: Partial<PdfEditorObject["style"]>) => onChange({ style: { ...object.style, ...changes } }, Object.keys(changes).join());
+  const updateStyle = (changes: Partial<PdfEditorObject["style"]>) => onChange(styleChanges(object, changes), Object.keys(changes).join());
   const updatePayload = (changes: Record<string, unknown>) => onChange({ payload: { ...object.payload, ...changes } }, Object.keys(changes).join());
   const { type } = object;
   const isOriginal = type === "edit_text" || type === "edit_image";
