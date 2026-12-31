@@ -13,18 +13,23 @@ import { authorizePdfPath, cancelOperation, createRequestId, openFile, openPath,
 import type { BridgeEvent } from "../types";
 import type { Language } from "../i18n";
 import { FindBar } from "./FindBar";
+import { ReviewList } from "./ReviewList";
+import { knownDrawings, loadDrawings } from "./drawings";
+import { boundsChanges, DRAG_THRESHOLD, nextTarget, resizeBounds, restoreRatio, targetsAt } from "./gestures";
+import { withBounds, withPending, type PendingEdit } from "./pendingEdit";
+import { watchFontFailures, type EditingExit } from "./RichTextEditor";
 import { DocumentPanel, ObjectProperties } from "./Panels";
-import { MARK_TOOLS, isMovable, PageSurface, paragraphRegions, type Corner, type SurfaceActions, type ToolId } from "./PageSurface";
+import { FRONT_ANNOTATIONS, MARK_TOOLS, isMovable, PageSurface, paragraphRegions, type Corner, type SurfaceActions, type ToolId } from "./PageSurface";
 import { AnnotationPanel, BookmarkPanel, SidebarTabs, ThumbnailList, type SidebarTab } from "./Sidebar";
 import { NO_PROTECTION, protectionError, ProtectionSettings, toEncryption } from "./ProtectionSettings";
 import { currentBookmarks } from "./bookmarks";
 import { layoutPages, pageAt, type PageLayout } from "./pageLayout";
-import { imageSize, releaseSources } from "./sources";
+import { imageSize, loadImportedPdf, releaseSources } from "./sources";
 import { copyFor } from "./labels";
 import { localDraftKey, refreshDraftInspection, saveLocalPdfDraft } from "./drafts";
-import { boundsFromPoints, displaySize, intersects, screenToPageDelta, screenToPagePoint, unionBounds, type Point } from "./geometry";
-import { createObject, historyReducer, type EditorMutation } from "./store";
-import { findInDocument, markedLines, paragraphEdits, replaceMatches, wholeParagraphEdit, type TextMatch, type TextRun } from "./textEdits";
+import { boundsFromPoints, displaySize, intersects, sameBounds, screenToPageDelta, screenToPagePoint, unionBounds, type Point } from "./geometry";
+import { applyMutation, createObject, historyReducer, type EditorMutation } from "./store";
+import { findInDocument, findInText, keysAfterReplace, markedLines, matchKey, neighborParagraph, paragraphEdits, replaceMatches, sameRuns, wholeParagraphEdit, type FindOptions, type TextMatch, type TextRun } from "./textEdits";
 import type { DocumentEditManifestV1, PdfAnnotation, PdfBounds, PdfDocumentOperations, PdfEditorDocument, PdfEditorObject, PdfEncryption, PdfInspection, PdfObjectType, PdfPageDescriptor } from "./types";
 import "./editor.css";
 
@@ -35,7 +40,9 @@ function isScanned(page: PdfPageDescriptor, mainPath: string): boolean {
   return page.kind === "source" && page.source_path === mainPath && !page.text_blocks?.length
     && Boolean(page.image_blocks?.some(({ bounds }) => bounds.width * bounds.height > page.width * page.height * 0.6));
 }
-type Drag = { startX: number; startY: number; bounds: Record<string, PdfBounds>; corner?: Corner };
+type Drag = { startX: number; startY: number; bounds: Record<string, PdfBounds>; corner?: Corner; rotation?: number; moved?: boolean; latest?: Record<string, PdfBounds>; repeated?: boolean };
+/** One stay in a paragraph, from the click to the moment it is accepted or cancelled. */
+type TextSession = { id: string; key: string; pageId: string; paragraphId?: number; created: boolean; start: TextRun[]; last?: TextRun[] };
 
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 4;
@@ -155,6 +162,12 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
   const [findQuery, setFindQuery] = useState("");
   const [replacement, setReplacement] = useState("");
   const [findIndex, setFindIndex] = useState(0);
+  const [findOptions, setFindOptions] = useState<FindOptions>({});
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [skippedMatches, setSkippedMatches] = useState<ReadonlySet<string>>(new Set());
+  const [pendingEdit, setPendingEdit] = useState<PendingEdit | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [fontNotice, setFontNotice] = useState<string | null>(null);
   const workspaceRef = useRef<HTMLElement>(null);
   const propertiesRef = useRef<HTMLElement>(null);
   const passwordCallback = useRef<((password: string) => void) | null>(null);
@@ -174,8 +187,16 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
   const copiedObject = useRef<PdfEditorObject | null>(null);
   const editClickPoint = useRef<{ x: number; y: number } | null>(null);
   const editSession = useRef(0);
+  const textSession = useRef<TextSession | null>(null);
+  const replacing = useRef(false);
 
-  const document = history.present;
+  // Selected content that has not been changed is shown, but it is not part of the document yet.
+  const pending = pendingEdit && selectedIds.includes(pendingEdit.object.id) ? pendingEdit : null;
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+  const presentRef = useRef(history.present);
+  presentRef.current = history.present;
+  const document = useMemo(() => pending ? applyMutation(history.present, pending.mutation) : history.present, [history.present, pending]);
   const activePage = document.pages.find((page) => page.id === activePageId) || document.pages[0];
   const activeIndex = document.pages.indexOf(activePage);
   const selectedObject = document.objects.find((item) => item.id === selectedIds[0]);
@@ -190,7 +211,8 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
   const pageObjects = objectsByPage.get(activePage?.id) || NO_OBJECTS;
   const layout = useMemo(() => layoutPages(document.pages, zoom), [document.pages, zoom]);
   const findOpen = findKey > 0;
-  const matches = useMemo(() => findOpen ? findInDocument(document, findQuery) : [], [document, findOpen, findQuery]);
+  const matches = useMemo(() => findOpen ? findInDocument(history.present, findQuery, findOptions) : [], [history.present, findOpen, findQuery, findOptions]);
+  const acceptedMatches = useMemo(() => matches.filter((match) => !skippedMatches.has(matchKey(match))), [matches, skippedMatches]);
   const currentMatch = Math.min(findIndex, Math.max(0, matches.length - 1));
   const matchesByPage = useMemo(() => {
     const groups = new Map<string, TextMatch[]>();
@@ -201,10 +223,15 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     return groups;
   }, [matches]);
   const hasExistingSignatures = inspection?.signatures.some((signature) => signature.signed) ?? false;
-  const isDirty = useMemo(() => Boolean(inspection) && JSON.stringify(document) !== savedSnapshot, [document, inspection, savedSnapshot]);
+  const isDirty = useMemo(() => Boolean(inspection) && JSON.stringify(history.present) !== savedSnapshot, [history.present, inspection, savedSnapshot]);
   const drawing = activeTool !== "select" && activeTool !== "edit_text";
 
-  const mutate = (mutation: EditorMutation, coalesce?: string) => dispatch({ type: "mutate", mutation, coalesce });
+  const mutate = (mutation: EditorMutation, coalesce?: string) => {
+    const change = withPending(pendingRef.current, mutation);
+    if (change !== mutation) { pendingRef.current = null; setPendingEdit(null); }
+    if (change) dispatch({ type: "mutate", mutation: change, coalesce });
+  };
+  const travel = (type: "undo" | "redo") => { setPendingEdit(null); setSkippedMatches(new Set()); dispatch({ type }); };
   const mutateAll = (mutations: EditorMutation[]) => { if (mutations.length) mutate({ type: "batch", mutations }); };
 
   useEffect(() => {
@@ -343,13 +370,31 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     return () => { disposed = true; unlisten?.(); };
   }, [c]);
 
+  useEffect(() => watchFontFailures((fonts) => setFontNotice(c.fontFailed.replace("{fonts}", fonts.join(", ")))), [c]);
+
+  // The explanation belongs to what was selected. A missing font stays until it is closed.
+  useEffect(() => setNotice(null), [selectedIds]);
+
+  // Files are not placed by dropping them yet, and nothing would tell why the drop did nothing.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void getCurrentWindow().onDragDropEvent?.(({ payload }) => {
+      if (payload.type !== "drop" || !payload.paths.length) return;
+      const extension = payload.paths[0].split(".").pop()?.toLowerCase() || "";
+      setNotice(IMAGE_FILTERS[0].extensions.includes(extension) ? c.dropImage : extension === "pdf" ? c.dropPdf : c.dropOther.replace("{name}", fileName(payload.paths[0])).replace("{formats}", "PNG, JPG, WEBP, BMP, TIFF"));
+    }).then((cleanup) => { if (disposed) cleanup(); else unlisten = cleanup; });
+    return () => { disposed = true; unlisten?.(); };
+  }, [c]);
+
   // Search starts at the page being read, not at the beginning of the document.
   useEffect(() => {
+    setSkippedMatches(new Set());
     if (!matches.length) return;
     const from = matches.findIndex((match) => document.pages.findIndex((page) => page.id === match.pageId) >= activeIndex);
     showMatch(Math.max(0, from));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [findQuery]);
+  }, [findQuery, findOptions]);
 
   // The page of the match may still have to be created, so this waits until the mark exists.
   useEffect(() => {
@@ -374,14 +419,15 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
       if (control && key === "0") { run(() => setZoom(1)); return; }
       if (target.matches?.("input, textarea, select") || target.isContentEditable || target.closest?.('[contenteditable="true"]')) return;
       if (control) {
-        if (key === "z") run(() => dispatch({ type: event.shiftKey ? "redo" : "undo" }));
-        if (key === "y") run(() => dispatch({ type: "redo" }));
-        if (key === "c" && selectedObject) run(() => { copiedObject.current = selectedObject; });
+        if (key === "z") run(() => travel(event.shiftKey ? "redo" : "undo"));
+        if (key === "y") run(() => travel("redo"));
+        if (key === "c" && selectedObject) run(() => copyObject(selectedObject));
         if (key === "v" && copiedObject.current) run(pasteObject);
         return;
       }
       if (event.altKey) return;
       if (event.key === "Delete" && selectedIds.length) { run(() => deleteObjects(selectedIds)); return; }
+      if (event.key === "Escape" && dragState.current) { cancelDrag(); return; }
       if (event.key === "Escape") { setActiveTool("select"); setSelectedIds([]); cancelDrawing(); return; }
       if (event.key === "PageDown") { run(() => goToPage(activeIndex + 1)); return; }
       if (event.key === "PageUp") { run(() => goToPage(activeIndex - 1)); return; }
@@ -398,8 +444,8 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
   function saveLocalProgress() {
     if (!inspection) return;
     try {
-      saveLocalPdfDraft(inspection.path, inspection.fingerprint, document);
-      setSavedSnapshot(JSON.stringify(document));
+      saveLocalPdfDraft(inspection.path, inspection.fingerprint, history.present);
+      setSavedSnapshot(JSON.stringify(history.present));
       setError(null);
     } catch {
       setError(c.storageFull);
@@ -439,7 +485,8 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
   async function addImage(type: "image" | "signature_visual") {
     const selected = await open({ multiple: false, directory: false, filters: IMAGE_FILTERS });
     if (typeof selected !== "string") return;
-    const size = await imageSize(selected).catch(() => ({ width: 180, height: 100 }));
+    const size = await readableImage(selected);
+    if (!size) return;
     const scale = Math.min((type === "image" ? 260 : 180) / size.width, 260 / size.height, activePage.width * 0.8 / size.width, activePage.height * 0.8 / size.height);
     const width = size.width * scale;
     const height = size.height * scale;
@@ -449,10 +496,33 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     }));
   }
 
+  async function readableImage(path: string) {
+    try { return await imageSize(path); } catch (reason) {
+      setNotice(c.imageUnreadable.replace("{name}", fileName(path)).replace("{reason}", reason instanceof Error ? reason.message : String(reason)));
+      return null;
+    }
+  }
+
+  async function restoreProportions(object: PdfEditorObject) {
+    const path = typeof object.payload.path === "string" ? object.payload.path : "";
+    const size = path ? await readableImage(path) : object.payload.original_bounds as PdfBounds | undefined;
+    const page = document.pages.find((item) => item.id === object.page_id);
+    if (!size || !page) return;
+    const bounds = restoreRatio(object.bounds, size.width / size.height, page);
+    if (sameBounds(bounds, object.bounds) && (!path || object.payload.keep_proportion !== false)) return;
+    mutate({ type: "update-object", id: object.id, changes: { bounds, ...(path ? { payload: { ...object.payload, keep_proportion: true } } : {}) } });
+  }
+
   async function replaceSelectedImage() {
     if (!selectedObject) return;
     const selected = await open({ multiple: false, directory: false, filters: IMAGE_FILTERS });
-    if (typeof selected === "string") mutate({ type: "update-object", id: selectedObject.id, changes: { payload: { ...selectedObject.payload, action: "replace", path: selected, keep_proportion: true } } });
+    if (typeof selected === "string" && await readableImage(selected)) mutate({ type: "update-object", id: selectedObject.id, changes: { payload: { ...selectedObject.payload, action: "replace", path: selected, keep_proportion: true } } });
+  }
+
+  function copyObject(object: PdfEditorObject) {
+    const blocked = object.type === "edit_annotation" ? c.copyAnnotationBlocked : object.type === "edit_image" && object.payload.action !== "replace" ? c.copyImageBlocked : null;
+    copiedObject.current = blocked ? null : object;
+    setNotice(blocked);
   }
 
   function pasteObject() {
@@ -567,80 +637,162 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     insertObject(createObject(page.id, type, nextLayer(), { bounds, payload, style: { color, fill: color, opacity: type === "highlight" ? 0.45 : 1 } }));
   }
 
-  function startEditing(id: string, point: { x: number; y: number }) {
+  /** Show original content as selected. It enters the document with its first change. */
+  function openPending(edit: PendingEdit) {
+    finishEditing();
+    setPendingEdit(edit);
+    setSelectedIds([edit.object.id]);
+    if (!STICKY_TOOLS.has(activeTool)) setActiveTool("select");
+  }
+
+  function startEditing(object: PdfEditorObject, point: { x: number; y: number } | null, created = false) {
+    if (textSession.current && textSession.current.id !== object.id) finishEditing();
     editClickPoint.current = point;
     editSession.current += 1;
-    setSelectedIds([id]);
-    setEditingTextId(id);
+    const text = String(object.payload.text || "");
+    textSession.current = {
+      id: object.id, key: `typing:${editSession.current}`, pageId: object.page_id, paragraphId: object.payload.paragraph_id as number | undefined, created,
+      start: (object.payload.runs as TextRun[] | undefined) || [{ text, size: object.style.font_size, font: object.style.font_name }],
+    };
+    setSelectedIds([object.id]);
+    setEditingTextId(object.id);
   }
 
-  function chooseParagraph(page: PdfPageDescriptor, id: number, point: { x: number; y: number }) {
+  /** Without an exit the text is accepted because the user went on with something else. */
+  function finishEditing(exit?: EditingExit | "keep") {
+    const session = textSession.current;
+    if (!session) return;
+    textSession.current = null;
+    setEditingTextId((current) => current === session.id ? null : current);
+    // Text that ends as it was leaves nothing to undo.
+    if (exit === "cancel" || (exit !== "keep" && session.last && sameRuns(session.last, session.start))) {
+      dispatch({ type: "rollback", coalesce: session.key });
+      if (session.created) setSelectedIds((current) => current.filter((id) => id !== session.id));
+    }
+    if (!exit || exit === "keep") return;
+    if (exit === "next" || exit === "previous") {
+      const neighbor = session.paragraphId === undefined ? undefined : neighborParagraph(document, session.pageId, session.paragraphId, exit === "next" ? 1 : -1);
+      if (neighbor) { chooseParagraph(neighbor.page, neighbor.id, null); return; }
+    }
+    // The keyboard goes on from the paragraph instead of the beginning of the window.
+    workspaceRef.current?.querySelectorAll<HTMLElement>(".text-hit-area").forEach((area) => {
+      if (area.dataset.page === session.pageId && area.dataset.paragraph === String(session.paragraphId)) area.focus({ preventScroll: true });
+    });
+  }
+
+  function changeText(object: PdfEditorObject, text: string, runs: TextRun[]) {
+    const session = textSession.current;
+    if (!session || session.id !== object.id) return;
+    if (!session.last && sameRuns(runs, session.start)) return;
+    session.last = runs;
+    mutate({ type: "update-object", id: object.id, changes: { payload: { ...object.payload, text, runs } } }, session.key);
+  }
+
+  function chooseParagraph(page: PdfPageDescriptor, id: number, point: { x: number; y: number } | null, editing = true) {
     activatePage(page.id);
     const existing = paragraphEdits(document.objects, page.id, id).whole;
-    if (existing) { startEditing(existing.id, point); return; }
-    const { object, mutation } = wholeParagraphEdit(document, page, id, nextLayer());
-    mutate(mutation);
-    startEditing(object.id, point);
+    if (existing && !editing) { setSelectedIds([existing.id]); return; }
+    if (existing) { startEditing(existing, point); return; }
+    const edit = wholeParagraphEdit(history.present, page, id, nextLayer(), drawingsOf(page));
+    openPending(edit);
+    if (!drawingsOf(page) && pdfDocument) void loadPageDrawings(page).then((drawings) => {
+      const { bounds } = wholeParagraphEdit(history.present, page, id, 0, drawings).object;
+      setPendingEdit((current) => current?.object.id === edit.object.id ? withBounds(current, bounds) : current);
+    });
+    if (editing) startEditing(edit.object, point, true);
   }
 
-  function chooseImage(page: PdfPageDescriptor, imageId: string, bounds: PdfBounds) {
+  function loadPageDrawings(page: PdfPageDescriptor) {
+    const source = page.source_path || path;
+    return loadDrawings(source, page.source_index || 0, !inspection || source === inspection.path ? pdfDocument! : loadImportedPdf(source));
+  }
+
+  function drawingsOf(page: PdfPageDescriptor) {
+    return page.kind === "source" && page.source_index !== undefined ? knownDrawings(page.source_path || path, page.source_index) : [];
+  }
+
+  function chooseImage(page: PdfPageDescriptor, imageId: string, bounds: PdfBounds, event?: ReactPointerEvent<HTMLElement>) {
     activatePage(page.id);
     const existing = objectsByPage.get(page.id)?.find((item) => item.type === "edit_image" && item.payload.image_id === imageId);
     if (existing) { setSelectedIds([existing.id]); return; }
-    insertObject(createObject(page.id, "edit_image", nextLayer(), { bounds, payload: { image_id: imageId, original_bounds: bounds, action: "move" } }));
+    const object = createObject(page.id, "edit_image", nextLayer(), { bounds, payload: { image_id: imageId, original_bounds: bounds, action: "move" } });
+    openPending({ object, mutation: { type: "add-object", object } });
+    if (!event) return;
+    // The same gesture that selects the image can already move it.
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    dragState.current = { startX: event.clientX, startY: event.clientY, bounds: { [object.id]: bounds } };
   }
 
-  function chooseAnnotation(page: PdfPageDescriptor, annotation: PdfAnnotation) {
+  function chooseAnnotation(page: PdfPageDescriptor, annotation: PdfAnnotation, event?: ReactMouseEvent<HTMLElement>) {
     activatePage(page.id);
-    setEditingTextId(null);
+    finishEditing();
     const existing = objectsByPage.get(page.id)?.find((item) => item.type === "edit_annotation" && item.payload.xref === annotation.xref);
+    if (existing && event && event.detail > 0 && selectedIds[0] === existing.id) { cycleSelection(event, page); return; }
     if (existing) { setSelectedIds([existing.id]); return; }
-    insertObject(createObject(page.id, "edit_annotation", nextLayer(), { bounds: annotation.bounds, style: {}, payload: { xref: annotation.xref, annotation_type: annotation.type, action: "update", original: annotation } }));
+    const object = createObject(page.id, "edit_annotation", nextLayer(), { bounds: annotation.bounds, style: {}, payload: { xref: annotation.xref, annotation_type: annotation.type, action: "update", original: annotation } });
+    openPending({ object, mutation: { type: "add-object", object } });
+  }
+
+  /** Go on to the next object below the pointer. After the last one it starts again at the front. */
+  function cycleSelection(event: ReactMouseEvent<HTMLElement>, page: PdfPageDescriptor) {
+    const overlay = event.currentTarget.closest(".editor-overlay");
+    if (!overlay) return;
+    const point = screenToPagePoint(event.clientX, event.clientY, overlay.getBoundingClientRect(), page, zoom);
+    const target = nextTarget(targetsAt(page, objectsByPage.get(page.id) || NO_OBJECTS, point, FRONT_ANNOTATIONS), selectedIds[0]);
+    if (!target) return;
+    finishEditing();
+    activatePage(page.id);
+    if (target.object) setSelectedIds([target.object.id]);
+    else if (target.kind === "paragraph") chooseParagraph(page, Number(target.id), null, false);
+    else if (target.kind === "image") chooseImage(page, target.id, target.bounds);
+    else if (target.annotation) chooseAnnotation(page, target.annotation);
   }
 
   function startDrag(event: ReactPointerEvent<HTMLElement>, object: PdfEditorObject) {
     if (event.button !== 0 || drawing) return;
     event.stopPropagation();
+    const repeated = !event.shiftKey && !event.ctrlKey && selectedIds.length === 1 && selectedIds[0] === object.id && editingTextId !== object.id;
+    finishEditing(textSession.current?.id === object.id ? "keep" : undefined);
     activatePage(object.page_id);
     const additive = event.shiftKey || event.ctrlKey;
     const selection = additive
       ? (selectedIds.includes(object.id) ? selectedIds.filter((id) => id !== object.id) : [...selectedIds, object.id])
       : (selectedIds.includes(object.id) ? selectedIds : [object.id]);
     setSelectedIds(selection);
-    if (object.locked) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     const movable = document.objects.filter((item) => selection.includes(item.id) && isMovable(item));
-    dragState.current = { startX: event.clientX, startY: event.clientY, bounds: Object.fromEntries(movable.map((item) => [item.id, item.bounds])) };
+    dragState.current = { startX: event.clientX, startY: event.clientY, bounds: Object.fromEntries(movable.map((item) => [item.id, item.bounds])), repeated };
   }
 
   function startResize(event: ReactPointerEvent<HTMLElement>, object: PdfEditorObject, corner: Corner) {
     if (event.button !== 0 || object.locked) return;
     event.stopPropagation();
     event.currentTarget.setPointerCapture?.(event.pointerId);
+    finishEditing("keep");
     setSelectedIds([object.id]);
-    dragState.current = { startX: event.clientX, startY: event.clientY, bounds: { [object.id]: object.bounds }, corner };
+    dragState.current = { startX: event.clientX, startY: event.clientY, bounds: { [object.id]: object.bounds }, corner, rotation: object.rotation };
   }
 
   function dragObject(event: ReactPointerEvent<HTMLElement>, page: PdfPageDescriptor) {
     const drag = dragState.current;
-    if (!drag) return;
+    if (!drag || (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < DRAG_THRESHOLD)) return;
+    drag.moved = true;
     const [dx, dy] = screenToPageDelta(event.clientX - drag.startX, event.clientY - drag.startY, page.rotation, zoom);
-    setDraftBounds(Object.fromEntries(Object.entries(drag.bounds).map(([id, bounds]) => {
-      if (!drag.corner) return [id, { ...bounds, x: bounds.x + dx, y: bounds.y + dy }];
-      const west = drag.corner.includes("w");
-      const north = drag.corner.includes("n");
-      const width = Math.max(8, bounds.width + (west ? -dx : dx));
-      const height = Math.max(8, bounds.height + (north ? -dy : dy));
-      return [id, { x: west ? bounds.x + bounds.width - width : bounds.x, y: north ? bounds.y + bounds.height - height : bounds.y, width, height }];
-    })));
+    drag.latest = Object.fromEntries(Object.entries(drag.bounds).map(([id, bounds]) => [id, drag.corner
+      ? resizeBounds(bounds, drag.corner, dx, dy, event.shiftKey, drag.rotation)
+      : { ...bounds, x: bounds.x + dx, y: bounds.y + dy }]));
+    setDraftBounds(drag.latest);
   }
 
-  function finishDrag() {
-    if (!dragState.current) return;
-    const changes = Object.fromEntries(Object.entries(draftBounds).map(([id, bounds]) => [id, { bounds }]));
+  function cancelDrag() { dragState.current = null; setDraftBounds({}); }
+
+  function finishDrag(event: ReactPointerEvent<HTMLElement>, page: PdfPageDescriptor) {
+    const drag = dragState.current;
+    if (!drag) return;
+    cancelDrag();
+    if (!drag.moved) { if (drag.repeated) cycleSelection(event, page); return; }
+    const changes = Object.fromEntries(document.objects.filter((item) => drag.latest?.[item.id]).map((item) => [item.id, boundsChanges(item, drag.latest![item.id])]));
     if (Object.keys(changes).length) mutate({ type: "update-objects", changes });
-    dragState.current = null;
-    setDraftBounds({});
   }
 
   function nudge([dx, dy]: Point) {
@@ -742,10 +894,38 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     const match = matches[currentMatch];
     if (!match) return;
     if (match.pageId !== activePage.id) { showMatch(currentMatch); return; }
-    setEditingTextId(null);
-    mutate(replaceMatches(document, [match], replacement));
+    void applyReplacement([match], false);
     // A replacement that contains the search text is found again, so the search moves past it.
-    if (replacement.toLowerCase().includes(findQuery.toLowerCase())) setFindIndex((currentMatch + 1) % matches.length);
+    if (findInText(replacement, findQuery, findOptions).length) setFindIndex((currentMatch + 1) % matches.length);
+  }
+
+  async function applyReplacement(chosen: TextMatch[], all: boolean) {
+    if (!chosen.length || replacing.current || !pdfDocument) return;
+    finishEditing();
+    setPendingEdit(null);
+    const before = history.present;
+    const unread = document.pages.filter((page) => page.kind === "source" && !drawingsOf(page) && chosen.some((match) => match.pageId === page.id));
+    if (unread.length) {
+      replacing.current = true;
+      await Promise.all(unread.map(loadPageDrawings));
+      replacing.current = false;
+      // The matches belong to the document as it was, so a change made meanwhile has priority.
+      if (presentRef.current !== before) return;
+    }
+    const mutation = replaceMatches(before, chosen, replacement, drawingsOf);
+    mutate(mutation);
+    // What is found after replacing everything was skipped or is part of the new text.
+    setSkippedMatches(new Set(all
+      ? findInDocument(applyMutation(before, mutation), findQuery, findOptions).map(matchKey)
+      : keysAfterReplace(matches.filter((item) => skippedMatches.has(matchKey(item)) && !chosen.includes(item)), chosen, replacement.length)));
+  }
+
+  function toggleMatches(items: TextMatch[], accept: boolean) {
+    setSkippedMatches((current) => {
+      const next = new Set(current);
+      for (const item of items) if (accept) next.delete(matchKey(item)); else next.add(matchKey(item));
+      return next;
+    });
   }
 
   function selectPage(event: ReactMouseEvent, pageId: string) {
@@ -887,10 +1067,9 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
   const operations = document.document_operations;
   const surfaceActions: SurfaceActions = {
     pointerDown: handlePagePointerDown, pointerMove: handlePagePointerMove, pointerUp: handlePagePointerUp, cancelDrawing, chooseParagraph, chooseImage, chooseAnnotation,
-    startEditing: (object, point) => { activatePage(object.page_id); startEditing(object.id, point); },
-    startDrag, startResize, drag: dragObject, finishDrag,
-    changeText: (item, text, runs) => mutate({ type: "update-object", id: item.id, changes: { payload: { ...item.payload, text, runs } } }, `typing:${editSession.current}`),
-    endEditing: (id) => setEditingTextId((current) => current === id ? null : current),
+    startEditing: (object, point) => { activatePage(object.page_id); startEditing(object, point); },
+    startDrag, startResize, drag: dragObject, finishDrag, cancelDrag, cycle: cycleSelection, changeText,
+    endEditing: (id, exit) => { if (textSession.current?.id === id) finishEditing(exit); },
   };
   const renderPage = (page: PdfPageDescriptor, index: number) => <PageSurface key={page.id} page={page} index={index} pageCount={document.pages.length} objects={objectsByPage.get(page.id) || NO_OBJECTS} matches={matchesByPage.get(page.id) || NO_MATCHES} currentMatch={matches[currentMatch]}
     operations={operations} mainPath={inspection.path} mainDocument={pdfDocument} fontSource={fontSourceOf(page)} zoom={zoom} tool={activeTool} selectedIds={selectedIds} editingTextId={editingTextId} editPoint={editClickPoint}
@@ -899,14 +1078,14 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
   const lastVisible = pageAt(layout, viewport.top + (viewport.height || 800) + OVERSCAN);
   // The page being edited stays alive out of view, or its text field would lose the focus.
   const editingPageId = document.objects.find((item) => item.id === editingTextId)?.page_id;
-  const hint = !drawing ? c.editHint : MARK_TOOLS.has(activeTool) ? c.markHint : activeTool === "crop" ? c.cropHint : c.drawHint;
+  const hint = editingTextId ? c.textEditHint : !drawing ? (selectedObject && isMovable(selectedObject) ? c.objectHint : c.editHint) : MARK_TOOLS.has(activeTool) ? c.markHint : activeTool === "crop" ? c.cropHint : c.drawHint;
 
   return <section className="pdf-editor-shell">
     <header className="pdf-editor-header">
       <div className="editor-document-title"><button className="icon-button" onClick={closeEditor} title={c.back} aria-label={c.back}><ArrowLeft size={18} /></button><FileSignature size={21} /><span><strong>{c.title}</strong><small>{fileName(inspection.path)}{isDirty ? " *" : ""}</small></span></div>
       <div className="editor-header-actions">
-        <div className="editor-history"><button className="icon-button" onClick={() => setFindKey((value) => value + 1)} title={`${c.find} (Ctrl+F)`} aria-label={c.find}><Search size={17} /></button><button className="icon-button" onClick={() => dispatch({ type: "undo" })} disabled={!history.past.length} title={`${c.undo} (Ctrl+Z)`} aria-label={c.undo}><Undo2 size={17} /></button><button className="icon-button" onClick={() => dispatch({ type: "redo" })} disabled={!history.future.length} title={`${c.redo} (Ctrl+Y)`} aria-label={c.redo}><Redo2 size={17} /></button></div>
-        <div className="editor-save-actions"><button className="secondary-button compact" onClick={saveLocalProgress} title="Ctrl+S"><Save size={17} />{isDirty ? c.saveProgress : c.progressSaved}</button><button className="primary-button compact" onClick={() => setExportOpen(true)}><FileOutput size={17} />{c.saveAs}</button></div>
+        <div className="editor-history"><button className="icon-button" onClick={() => setFindKey((value) => value + 1)} title={`${c.find} (Ctrl+F)`} aria-label={c.find}><Search size={17} /></button><button className="icon-button" onClick={() => travel("undo")} disabled={!history.past.length} title={`${c.undo} (Ctrl+Z)`} aria-label={c.undo}><Undo2 size={17} /></button><button className="icon-button" onClick={() => travel("redo")} disabled={!history.future.length} title={`${c.redo} (Ctrl+Y)`} aria-label={c.redo}><Redo2 size={17} /></button></div>
+        <div className="editor-save-actions"><button className="secondary-button compact" onClick={saveLocalProgress} title="Ctrl+S"><Save size={17} />{isDirty ? c.saveProgress : c.progressSaved}</button><button className="primary-button compact" onClick={() => { finishEditing(); setPendingEdit(null); setExportOpen(true); }}><FileOutput size={17} />{c.saveAs}</button></div>
       </div>
     </header>
     {(hasExistingSignatures || inspection.has_xfa) && <div className="editor-warning">{hasExistingSignatures ? c.signedWarning : c.xfaWarning}</div>}
@@ -921,10 +1100,11 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
         <small>{group.label}</small>
       </div>)}
     </nav>
-    <div className="editor-text-hint">{hint}</div>
-    {findOpen && <FindBar query={findQuery} replacement={replacement} count={matches.length} current={currentMatch} focusKey={findKey} labels={c}
+    <div className="editor-text-hint" title={hint}>{hint}</div>
+    {findOpen && <FindBar query={findQuery} replacement={replacement} count={matches.length} current={currentMatch} focusKey={findKey} labels={c} options={findOptions} onOptions={setFindOptions} reviewOpen={reviewOpen} onReview={() => setReviewOpen((value) => !value)} accepted={acceptedMatches.length}
       onQuery={setFindQuery} onReplacement={setReplacement} onStep={(direction) => showMatch(currentMatch + direction)} onReplace={replaceCurrent}
-      onReplaceAll={() => { setEditingTextId(null); mutate(replaceMatches(document, matches, replacement)); }} onClose={() => setFindKey(0)} />}
+      onReplaceAll={() => void applyReplacement(acceptedMatches, true)} onClose={() => setFindKey(0)} />}
+    {findOpen && reviewOpen && matches.length > 0 && <ReviewList matches={matches} skipped={skippedMatches} current={currentMatch} replacement={replacement} pageNumber={(id) => document.pages.findIndex((page) => page.id === id) + 1} onToggle={toggleMatches} onGo={showMatch} labels={c} />}
     {onRecognizeText && !scanNoticeClosed && isScanned(activePage, inspection.path) && <div className="editor-result-bar" role="status"><ScanText size={17} aria-hidden="true" /><span title={c.scannedPage}>{c.scannedPage}</span>
       <button className="secondary-button compact" onClick={() => { if (!isDirty || window.confirm(c.leaveUnsaved)) onRecognizeText(); }}>{c.recognizeText}</button>
       <button className="icon-button" aria-label={c.close} title={c.close} onClick={() => setScanNoticeClosed(true)}><X size={16} /></button></div>}
@@ -958,10 +1138,11 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
           <button className="icon-button" onClick={() => updateSelected({ locked: !selectedObject.locked })} title={selectedObject.locked ? c.unlock : c.lock} aria-label={selectedObject.locked ? c.unlock : c.lock}>{selectedObject.locked ? <Lock size={15} /> : <Unlock size={15} />}</button>
         </div>}</div>
         {selectedObject
-          ? <ObjectProperties key={selectedObject.id} object={selectedObject} onChange={updateSelected} onDelete={() => deleteObjects(selectedIds)} onRevert={() => { setEditingTextId(null); mutate({ type: "remove-objects", ids: [selectedObject.id] }); setSelectedIds([]); }} onReplaceImage={() => void replaceSelectedImage()} labels={c} />
+          ? <ObjectProperties key={selectedObject.id} object={selectedObject} onChange={updateSelected} onDelete={() => deleteObjects(selectedIds)} onRevert={() => { setEditingTextId(null); mutate({ type: "remove-objects", ids: [selectedObject.id] }); setSelectedIds([]); }} onReplaceImage={() => void replaceSelectedImage()} onRestoreProportions={() => void restoreProportions(selectedObject)} labels={c} />
           : <DocumentPanel inspection={inspection} operations={operations} onOperations={updateOperations} page={activePage} onDrawCrop={() => chooseTool("crop")} onApplyCropToAll={applyCropToAll} onRemoveCrop={() => mutate({ type: "update-page", id: activePage.id, changes: { crop: undefined } })} labels={c} />}
       </aside>
     </div>
+    {(notice || fontNotice) && <div className="editor-notice" role="alert"><span>{notice || fontNotice}</span><button className="icon-button" aria-label={c.close} title={c.close} onClick={() => { if (notice) setNotice(null); else setFontNotice(null); }}><X size={16} /></button></div>}
     <footer className="pdf-editor-status">
       <form className="page-jump" onSubmit={(event) => { event.preventDefault(); const page = Number(pageInput); if (Number.isInteger(page) && page > 0) goToPage(page - 1); setPageInput(null); }}><input aria-label={c.goToPage} title={`${c.goToPage} (PageUp / PageDown)`} inputMode="numeric" value={pageInput ?? String(activeIndex + 1)} onFocus={(event) => event.target.select()} onChange={(event) => setPageInput(event.target.value)} onBlur={() => setPageInput(null)} /><span>/ {document.pages.length}</span>{exporting && <span className="export-status">{c.processing} {exportProgress}%</span>}</form>
       <div>{([[c.continuousView, Rows2, true], [c.singleView, File, false]] as const).map(([title, Icon, value]) => <button key={title} className="view-toggle" aria-pressed={continuous === value} onClick={() => { if (continuous !== value) changeView(value); }} title={title} aria-label={title}><Icon size={16} /></button>)}<i className="status-divider" />{([[c.fitWidth, MoveHorizontal, () => fitZoom("width")], [c.fitPage, Maximize, () => fitZoom("page")]] as const).map(([title, Icon, action]) => <button key={title} onClick={action} title={title} aria-label={title}><Icon size={16} /></button>)}<button onClick={() => setZoom((value) => clampZoom(value / 1.1))} title={`${c.zoomOut} (Ctrl+-)`} aria-label={c.zoomOut}><ZoomOut size={16} /></button><button className="zoom-value" onClick={() => setZoom(1)} title={`${c.actualSize} (Ctrl+0)`}>{Math.round(zoom * 100)}%</button><button onClick={() => setZoom((value) => clampZoom(value * 1.1))} title={`${c.zoomIn} (Ctrl++)`} aria-label={c.zoomIn}><ZoomIn size={16} /></button></div>

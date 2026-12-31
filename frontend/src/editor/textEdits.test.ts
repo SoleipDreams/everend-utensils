@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { screenToPagePoint } from "./geometry";
 import { applyMutation, createHistory, createObject, historyReducer } from "./store";
-import { buildParagraph, findInDocument, isTextEdited, linePlacement, markedLines, paragraphObject, replaceInRuns, replaceMatches, wholeParagraphEdit } from "./textEdits";
+import { buildParagraph, findInDocument, findInText, isTextEdited, keysAfterReplace, linePlacement, markedLines, matchKey, neighborParagraph, paragraphObject, replaceInRuns, replaceMatches, sameRuns, wholeParagraphEdit } from "./textEdits";
 import type { PdfEditorDocument, PdfPageDescriptor } from "./types";
 
 const span = (text: string, x: number, y: number, paragraph: number, flags = 0) => ({ text, bounds: { x, y, width: text.length * 5, height: 11 }, origin: [x, y + 10] as [number, number], font: "Arial", font_xref: 3, size: 10, color: 0, flags, paragraph_id: paragraph });
@@ -108,4 +108,70 @@ describe("page geometry", () => {
     const copied = applyMutation(document, { type: "duplicate-page", id: "a", newId: "copy" });
     expect(copied.objects.filter((item) => item.page_id === "copy").map((item) => item.type)).toEqual(["note"]);
   });
+});
+
+describe("options of the search", () => {
+  it("can respect the case and look for whole words", () => {
+    const document: PdfEditorDocument = { pages: [page("a", [span("Contrato contrato contratos subcontrato", 20, 40, 1)])], objects: [], document_operations: {} };
+    expect(findInDocument(document, "contrato")).toHaveLength(4);
+    expect(findInDocument(document, "contrato", { matchCase: true })).toHaveLength(3);
+    expect(findInDocument(document, "contrato", { wholeWord: true })).toHaveLength(2);
+    const [match, ...rest] = findInDocument(document, "contrato", { matchCase: true, wholeWord: true });
+    expect(rest).toEqual([]);
+    expect(match).toMatchObject({ before: "Contrato ", found: "contrato", after: " contratos subcontrato" });
+  });
+
+  it("treats accents, digits and underscores as part of a word", () => {
+    expect(findInText("año a_o a1 a, (a)", "a", { wholeWord: true })).toEqual([[11, 12], [15, 16]]);
+    expect(findInText("caf\u00e9 cafe\u0301", "caf", { wholeWord: true })).toEqual([]);
+  });
+
+  it("keeps skipping the same matches after the others are replaced", () => {
+    const document: PdfEditorDocument = { pages: [page("a", [span("uno uno uno", 20, 40, 1)])], objects: [], document_operations: {} };
+    const [first, second, third] = findInDocument(document, "uno");
+    const keys = keysAfterReplace([second], [first, third], "cuatro".length);
+    const next = applyMutation(document, replaceMatches(document, [first, third], "cuatro"));
+    expect(next.objects[0].payload.text).toBe("cuatro uno cuatro");
+    expect(findInDocument(next, "uno").map(matchKey)).toEqual(keys);
+  });
+});
+
+describe("space for the text", () => {
+  const source = page("a", [span("Celda", 20, 40, 1)]);
+  const parts = source.text_blocks!;
+
+  it("does not grow over lines and boxes", () => {
+    const free = paragraphObject(source, parts, 1, 1).bounds;
+    expect(free.width).toBeGreaterThan(200);
+    const drawn = paragraphObject(source, parts, 1, 1, [{ x: 90, y: 30, width: 0, height: 40 }, { x: 10, y: 58, width: 80, height: 0 }]).bounds;
+    expect(drawn.x + drawn.width).toBeLessThan(90);
+    expect(drawn.y + drawn.height).toBeLessThan(58);
+  });
+
+  it("is not reduced by the background box that the text is on", () => {
+    const text = { x: 20, y: 40, width: 25, height: 11 };
+    const box = [{ x: 10, y: 35, width: 100, height: 0 }, { x: 110, y: 35, width: 0, height: 20 }, { x: 10, y: 55, width: 100, height: 0 }, { x: 10, y: 35, width: 0, height: 20 }];
+    const { bounds } = paragraphObject(source, parts, 1, 1, box);
+    expect(bounds.width).toBeGreaterThan(text.width);
+    expect(bounds.x + bounds.width).toBeLessThan(110);
+    expect(bounds.y + bounds.height).toBeLessThan(55);
+  });
+});
+
+describe("moving between paragraphs", () => {
+  it("follows the document from page to page and stops at its ends", () => {
+    const document: PdfEditorDocument = { pages: [page("a", [span("Uno", 20, 40, 1), span("Dos", 20, 80, 2)]), page("empty", []), page("b", [span("Tres", 20, 40, 1)])], objects: [], document_operations: {} };
+    const move = (id: string, paragraph: number, direction: 1 | -1) => { const next = neighborParagraph(document, id, paragraph, direction); return next && [next.page.id, next.id]; };
+    expect(move("a", 1, 1)).toEqual(["a", 2]);
+    expect(move("a", 2, 1)).toEqual(["b", 1]);
+    expect(move("b", 1, -1)).toEqual(["a", 2]);
+    expect(move("b", 1, 1)).toBeUndefined();
+    expect(move("a", 1, -1)).toBeUndefined();
+  });
+});
+
+it("compares text by its characters and style, not by its fragments", () => {
+  const run = { text: "ab", font_xref: 1, size: 10, color: 0, flags: 0 };
+  expect(sameRuns([run], [{ ...run, text: "a" }, { ...run, text: "b" }])).toBe(true);
+  expect(sameRuns([run], [{ ...run, flags: 16 }])).toBe(false);
 });

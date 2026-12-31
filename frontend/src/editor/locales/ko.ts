@@ -1,4 +1,4 @@
-import type { EditorLabels } from "../labels";
+import type { BaseLabels as EditorLabels } from "../labels";
 
 export const korean: EditorLabels = {
   title: "PDF 편집기", back: "뒤로", loading: "문서를 준비하는 중...", password: "보호된 PDF입니다",

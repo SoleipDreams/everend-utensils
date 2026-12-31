@@ -59,3 +59,23 @@ describe("PDF editor history", () => {
     expect(history.present.objects.map((item) => item.bounds.y)).toEqual([10, 10]);
   });
 });
+
+describe("taking back a session", () => {
+  const rename = (width: number) => ({ type: "mutate" as const, mutation: { type: "update-page" as const, id: "a", changes: { width } }, coalesce: "typing:1" });
+
+  it("leaves the history as it was before, including what could be redone", () => {
+    let before = historyReducer(createHistory(source), { type: "mutate", mutation: { type: "reorder-page", id: "b", targetIndex: 0 } });
+    before = historyReducer(before, { type: "undo" });
+    const typed = historyReducer(historyReducer(before, rename(1)), rename(2));
+    expect(typed.past).toHaveLength(1);
+    const back = historyReducer(typed, { type: "rollback", coalesce: "typing:1" });
+    expect(back.present).toBe(before.present);
+    expect(back.past).toHaveLength(0);
+    expect(back.future).toEqual(before.future);
+  });
+
+  it("does not touch the changes of another session", () => {
+    const typed = historyReducer(createHistory(source), rename(1));
+    expect(historyReducer(typed, { type: "rollback", coalesce: "typing:2" })).toBe(typed);
+  });
+});

@@ -15,6 +15,8 @@ export type EditorMutation =
 
 export type HistoryAction =
   | { type: "mutate"; mutation: EditorMutation; coalesce?: string }
+  /** Take back the changes made under a key, as if they had never been made. */
+  | { type: "rollback"; coalesce: string }
   | { type: "undo" }
   | { type: "redo" }
   | { type: "reset"; document: PdfEditorDocument };
@@ -84,6 +86,10 @@ export function applyMutation(document: PdfEditorDocument, mutation: EditorMutat
 }
 
 export function historyReducer(history: EditorHistory, action: HistoryAction): EditorHistory {
+  if (action.type === "rollback") {
+    if (history.lastKey !== action.coalesce || !history.past.length) return history;
+    return { past: history.past.slice(0, -1), present: history.past[history.past.length - 1], future: history.replacedFuture || [] };
+  }
   if (action.type === "undo") {
     const previous = history.past[history.past.length - 1];
     if (!previous) return history;
@@ -98,7 +104,7 @@ export function historyReducer(history: EditorHistory, action: HistoryAction): E
   const next = applyMutation(history.present, action.mutation);
   if (next === history.present) return history;
   if (action.coalesce && action.coalesce === history.lastKey && history.past.length) return { ...history, present: next, future: [] };
-  return { past: [...history.past.slice(-99), history.present], present: next, future: [], lastKey: action.coalesce };
+  return { past: [...history.past.slice(-99), history.present], present: next, future: [], lastKey: action.coalesce, replacedFuture: action.coalesce ? history.future : undefined };
 }
 
 export function createObject(

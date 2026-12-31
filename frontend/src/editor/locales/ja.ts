@@ -1,4 +1,4 @@
-import type { EditorLabels } from "../labels";
+import type { BaseLabels as EditorLabels } from "../labels";
 
 export const japanese: EditorLabels = {
   title: "PDF エディター", back: "戻る", loading: "文書を準備しています...", password: "この PDF は保護されています",

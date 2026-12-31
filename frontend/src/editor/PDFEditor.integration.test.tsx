@@ -108,8 +108,9 @@ describe("PDF paragraph flow", () => {
     fireEvent.input(editor);
     fireEvent.blur(editor);
     fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
-    const edited = view.container.querySelector<HTMLElement>(".object-edit_text")!;
-    fireEvent.pointerDown(edited);
+    // Undoing the only change also takes the paragraph out of the document.
+    expect(view.container.querySelector(".object-edit_text")).toBeNull();
+    fireEvent.click(buttons[0]);
     const reopened = await screen.findByRole("textbox", { name: "Editar párrafo" });
     expect(reopened.textContent).toBe("Normal bold continuation");
   });
