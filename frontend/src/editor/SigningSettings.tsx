@@ -1,16 +1,31 @@
 import { useEffect, useMemo, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import { FileSignature, TriangleAlert } from "lucide-react";
 import { requestBridge } from "../bridge";
 import type { Language } from "../i18n";
 import { signatureCopy } from "../signatures/copy";
 import { SignatureList, type PdfSignature } from "../signatures/SignatureList";
 import type { EditorLabels } from "./labels";
-import type { DocumentEditManifestV1, PdfEditorObject, PdfInspection } from "./types";
+import type { DocumentEditManifestV1, PdfBounds, PdfEditorObject, PdfInspection, PdfPageDescriptor } from "./types";
 
-/** `choice` is what the person decided about the signatures that the changes invalidate. */
-export type Signing = { enabled: boolean; choice: "" | "remove" | "resign"; certificatePath: string; password: string; tsaUrl: string; visible: boolean; field: string };
-export const NO_SIGNING: Signing = { enabled: false, choice: "", certificatePath: "", password: "", tsaUrl: "", visible: true, field: "" };
+/** Where the key comes from. Each source of the engine gets its entry here once the app can use it. */
+export type CertificateSource = "file";
+
+/** Lives only in memory. It is never part of the document, because the document goes to drafts and to the history. */
+export type Signing = {
+  enabled: boolean;
+  /** What the person decided about the signatures that the changes invalidate. */
+  choice: "" | "remove" | "resign";
+  source: CertificateSource; certificatePath: string; password: string;
+  /** A password was typed, used and forgotten. */
+  passwordUsed: boolean;
+  tsaUrl: string;
+  /** An empty field of the PDF, which already has its place. */
+  field: string;
+  stamp: "text" | "drawing" | "none";
+  drawingId?: string;
+  area?: { pageId: string; bounds: PdfBounds };
+};
+export const NO_SIGNING: Signing = { enabled: false, choice: "", source: "file", certificatePath: "", password: "", passwordUsed: false, tsaUrl: "", field: "", stamp: "text" };
 
 export type SignatureCheck = { kept: PdfSignature[]; affected: PdfSignature[]; can_sign: boolean; can_add_stamp: boolean };
 
@@ -45,71 +60,68 @@ export function useSignatureCheck(inspection: PdfInspection | null, manifest: Do
 
 /** The drawn signature that the digital one uses as its stamp. */
 export function stampObject(signing: Signing, objects: PdfEditorObject[], pageId?: string): PdfEditorObject | undefined {
-  if (!signing.enabled || !signing.visible || signing.field) return undefined;
+  if (!signing.enabled || signing.stamp !== "drawing" || signing.field) return undefined;
   const drawings = objects.filter((item) => item.type === "signature_visual");
-  return drawings.find((item) => item.page_id === pageId) ?? drawings[0];
+  return drawings.find((item) => item.id === signing.drawingId) ?? drawings.find((item) => item.page_id === pageId) ?? drawings[0];
 }
 
-export function signingError(signing: Signing, check: SignatureCheck | null, c: EditorLabels, language: Language): string | null {
+export function signingError(signing: Signing, check: SignatureCheck | null, c: EditorLabels, language: Language, stampId?: string): string | null {
   const copy = signatureCopy(language);
   if (check?.affected.length && signing.choice !== (signing.enabled ? "resign" : "remove")) return copy.chooseFirst;
   if (!signing.enabled) return null;
   if (check && !check.can_sign) return copy.locked;
-  if (check && !check.can_add_stamp && signing.visible && !signing.field) return copy.noStamp;
-  return signing.certificatePath ? null : c.certificateMissing;
+  if (!signing.certificatePath) return c.certificateMissing;
+  if (check && !check.can_add_stamp && signing.stamp !== "none" && !signing.field) return c.stampBlocked;
+  if (signing.stamp === "drawing" && !signing.field && !stampId) return c.drawingMissing;
+  return signing.passwordUsed && !signing.password ? c.passwordAgain : null;
 }
 
-export function toSignature(signing: Signing, pageIndex: number, c: EditorLabels, language: Language, stampId?: string): Record<string, unknown> | undefined {
+/** The marked place, measured like the engine does: on the page once it is cropped. */
+export function stampPlace(signing: Signing, pages: PdfPageDescriptor[], activeIndex: number): { page_index: number; box?: PdfBounds } {
+  const index = signing.stamp === "text" && signing.area ? pages.findIndex((page) => page.id === signing.area!.pageId) : -1;
+  if (index < 0) return { page_index: Math.max(0, activeIndex) };
+  const { bounds } = signing.area!;
+  const crop = pages[index].crop;
+  return { page_index: index, box: { ...bounds, x: bounds.x - (crop?.x || 0), y: bounds.y - (crop?.y || 0) } };
+}
+
+export function toSignature(signing: Signing, pages: PdfPageDescriptor[], activeIndex: number, c: EditorLabels, language: Language, stampId?: string): Record<string, unknown> | undefined {
   if (!signing.enabled) return undefined;
   return {
-    enabled: true, source: "file", certificate_path: signing.certificatePath, password: signing.password, tsa_url: signing.tsaUrl.trim(),
-    visible: signing.visible || Boolean(signing.field), page_index: Math.max(0, pageIndex), reason: c.signatureReason, stamp_label: signatureCopy(language).stampLabel,
-    ...(signing.field ? { field_name: signing.field } : {}), ...(stampId ? { stamp_object_id: stampId } : {}),
+    enabled: true, source: signing.source, certificate_path: signing.certificatePath, password: signing.password, tsa_url: signing.tsaUrl.trim(),
+    visible: signing.stamp !== "none" || Boolean(signing.field), reason: c.signatureReason, stamp_label: signatureCopy(language).stampLabel,
+    ...stampPlace(signing, pages, activeIndex),
+    ...(signing.field ? { field_name: signing.field, box: undefined } : {}), ...(stampId ? { stamp_object_id: stampId } : {}),
   };
 }
 
-type Props = { value: Signing; onChange: (value: Signing) => void; inspection: PdfInspection; check: SignatureCheck | null; ready: boolean; error: string | null; labels: EditorLabels; language: Language };
-
-export function SigningSettings({ value, onChange, inspection, check, ready, error, labels: c, language }: Props) {
+/** The signatures that will not survive, and the decision that only the person can take. */
+export function AffectedChoice({ value, onChange, affected, language }: { value: Signing; onChange: (changes: Partial<Signing>) => void; affected: PdfSignature[]; language: Language }) {
   const copy = signatureCopy(language);
-  const update = (changes: Partial<Signing>) => onChange({ ...value, ...changes });
-  const emptyFields = inspection.signatures.filter((item) => !item.signed);
+  return <div className="signature-choice" role="radiogroup" aria-label={copy.affected}>
+    <p className="export-warning" role="note"><TriangleAlert size={16} />{copy.affected}</p>
+    <SignatureList signatures={affected} language={language} />
+    <div className="export-choice-grid">
+      {([["remove", copy.remove, copy.removeHint], ["resign", copy.resign, copy.resignHint]] as const).map(([choice, title, hint]) => <label key={choice} className={`export-choice ${value.choice === choice ? "selected" : ""}`}>
+        <input type="radio" name="pdf-signatures" checked={value.choice === choice} onChange={() => onChange({ choice, enabled: choice === "resign" })} /><span><strong>{title}</strong><small>{hint}</small></span>
+      </label>)}
+    </div>
+  </div>;
+}
+
+type SummaryProps = { value: Signing; onChange: (changes: Partial<Signing>) => void; onOpen: () => void; check: SignatureCheck | null; ready: boolean; error: string | null; labels: EditorLabels; language: Language };
+
+/** What the export dialog says about signatures. Everything else is in their own window. */
+export function SigningSummary({ value, onChange, onOpen, check, ready, error, labels: c, language }: SummaryProps) {
+  const copy = signatureCopy(language);
   const affected = check?.affected ?? [];
-
-  async function chooseCertificate() {
-    const selected = await open({ multiple: false, directory: false, filters: [{ name: "PKCS#12", extensions: ["p12", "pfx"] }] });
-    if (typeof selected === "string") update({ certificatePath: selected });
-  }
-
-  return <section className="export-section">
-    <div className="export-section-heading"><strong>{c.digitalSign}</strong><small>{c.signatureDescription}</small></div>
+  const summary = !value.enabled ? c.signSummaryNone : !value.certificatePath ? c.certificateMissing : c.signSummary.replace("{name}", value.certificatePath.split(/[\\/]/).pop() || "");
+  return <section className="export-section signature-summary">
+    <div className="export-section-heading"><strong>{c.digitalSign}</strong><small>{summary}</small></div>
     {!ready && <p className="export-note" role="status">{copy.checking}</p>}
     {error && <p className="export-warning" role="alert"><TriangleAlert size={16} />{error}</p>}
     {check && check.kept.length > 0 && <div className="signature-choice"><strong>{copy.kept}</strong><SignatureList signatures={check.kept} language={language} detailed /></div>}
-    {affected.length > 0 && <div className="signature-choice" role="radiogroup" aria-label={copy.affected}>
-      <p className="export-warning" role="note"><TriangleAlert size={16} />{copy.affected}</p>
-      <SignatureList signatures={affected} language={language} />
-      <div className="export-choice-grid">
-        {([["remove", copy.remove, copy.removeHint], ["resign", copy.resign, copy.resignHint]] as const).map(([choice, title, hint]) => <label key={choice} className={`export-choice ${value.choice === choice ? "selected" : ""}`}>
-          <input type="radio" name="pdf-signatures" checked={value.choice === choice} onChange={() => update({ choice, enabled: choice === "resign" })} /><span><strong>{title}</strong><small>{hint}</small></span>
-        </label>)}
-      </div>
-    </div>}
-    {check && !check.can_sign && <p className="export-warning" role="note"><TriangleAlert size={16} />{copy.locked}</p>}
-    {!affected.length && <label className="export-check"><input type="checkbox" checked={value.enabled} disabled={check?.can_sign === false && !value.enabled} onChange={(event) => update({ enabled: event.target.checked, choice: "" })} /><span><strong>{c.enableSignature}</strong></span></label>}
-    {value.enabled && <div className="signature-options">
-      <button className="secondary-button" onClick={() => void chooseCertificate()}><FileSignature size={16} />{value.certificatePath ? value.certificatePath.split(/[\\/]/).pop() : c.certificate}</button>
-      <label>{c.certificatePassword}<input type="password" value={value.password} onChange={(event) => update({ password: event.target.value })} autoComplete="off" /></label>
-      <p className="export-note">{copy.forgotten}</p>
-      {emptyFields.length > 0 && <label>{copy.place}<select value={value.field} onChange={(event) => update({ field: event.target.value })}>
-        <option value="">{copy.newPlace}</option>
-        {emptyFields.map((item) => <option key={item.field_name} value={item.field_name}>{item.field_name}{item.page_index === null ? "" : ` (${copy.page} ${item.page_index + 1})`}</option>)}
-      </select></label>}
-      {!value.field && <label className="signature-toggle"><input type="checkbox" checked={value.visible} onChange={(event) => update({ visible: event.target.checked })} />{c.visibleSignature}</label>}
-      {check && !check.can_add_stamp && value.visible && !value.field && <p className="export-warning" role="note"><TriangleAlert size={16} />{copy.noStamp}</p>}
-      <label>{c.tsa}<input type="url" value={value.tsaUrl} onChange={(event) => update({ tsaUrl: event.target.value })} placeholder="https://tsa.example.com" /></label>
-      {value.tsaUrl.trim() && <p className="export-note">{copy.tsaNetwork}</p>}
-      {/^\s*http:/i.test(value.tsaUrl) && <p className="export-warning" role="note"><TriangleAlert size={16} />{copy.tsaHttp}</p>}
-    </div>}
+    {affected.length > 0 && <AffectedChoice value={value} onChange={onChange} affected={affected} language={language} />}
+    <button className="secondary-button" onClick={onOpen}><FileSignature size={16} />{c.signWindow}…</button>
   </section>;
 }

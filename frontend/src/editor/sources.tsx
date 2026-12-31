@@ -44,6 +44,18 @@ export async function imageSize(path: string) {
   return { width, height };
 }
 
+/** Undefined until the file has been read. */
+export function useImageSize(path: string) {
+  const [size, setSize] = useState<{ path: string; width: number; height: number } | null>(null);
+  useEffect(() => {
+    if (!path) return;
+    let active = true;
+    imageSize(path).then((value) => { if (active) setSize({ path, ...value }); }).catch(() => { /* The picture itself shows that the file is missing. */ });
+    return () => { active = false; };
+  }, [path]);
+  return size?.path === path ? size : undefined;
+}
+
 /** Files can change on disk between sessions, so nothing outlives the editor that loaded it. */
 export function releaseSources() {
   importedDocuments.forEach((pending) => { void pending.then((document) => document.loadingTask.destroy()).catch(() => {}); });
@@ -66,7 +78,7 @@ export function usePageDocument(page: PdfPageDescriptor | undefined, mainPath: s
   return path === mainPath ? mainDocument : imported?.path === path ? imported.document : null;
 }
 
-export function AssetImage({ path, contain = true }: { path: string; contain?: boolean }) {
+export function AssetImage({ path, fit = "fit" }: { path: string; fit?: "fit" | "fill" | "stretch" }) {
   const [source, setSource] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
@@ -74,7 +86,7 @@ export function AssetImage({ path, contain = true }: { path: string; contain?: b
     loadImagePreview(path).then((value) => { if (active) setSource(value.data_uri); }).catch(() => { /* The icon stays when the file is missing. */ });
     return () => { active = false; };
   }, [path]);
-  return source ? <img className="asset-image" src={source} alt="" draggable={false} style={{ objectFit: contain ? "contain" : "fill" }} /> : <span className="asset-image-pending"><FileImage size={26} /></span>;
+  return source ? <img className="asset-image" src={source} alt="" draggable={false} style={{ objectFit: fit === "fit" ? "contain" : fit === "fill" ? "cover" : "fill" }} /> : <span className="asset-image-pending"><FileImage size={26} /></span>;
 }
 
 export function PageView({ page, mainPath, mainDocument, scale, rotation = 0, hidden, eager, onRendered }: { onRendered?: () => void; page: PdfPageDescriptor; mainPath: string; mainDocument: PDFDocumentProxy; scale: number; rotation?: number; hidden?: string; eager?: boolean }) {

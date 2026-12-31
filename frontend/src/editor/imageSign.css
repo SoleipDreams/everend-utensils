@@ -1,0 +1,25 @@
+/* Image tools and the signature window. */
+.image-view { position: relative; width: 100%; height: 100%; overflow: hidden; }
+.image-view-content { position: absolute; left: 50%; top: 50%; }
+.image-repeated-preview { position: absolute; z-index: 1; pointer-events: none; }
+.image-cropper { position: absolute; z-index: 6; outline: 1px dashed var(--accent); touch-action: none; cursor: default; }
+.image-crop-kept { position: absolute; outline: 2px solid var(--accent); box-shadow: 0 0 0 9999px #11182766; clip-path: none; }
+.image-cropper .resize-handle { z-index: 3; width: 12px; height: 12px; touch-action: none; }
+.image-tools, .image-repeated { min-width: 0; }
+fieldset.image-tools { margin: 0 0 11px; padding: 10px; border: 1px solid var(--border); border-radius: var(--editor-radius); }
+fieldset.image-tools legend { padding: 0 4px; font-size: 12px; font-weight: 600; }
+.image-tools .icon-button:disabled { opacity: .45; }
+.page-area { position: absolute; z-index: 5; pointer-events: none; overflow: hidden; }
+.page-area.drop-target { outline: 3px solid var(--accent); background: #127d9833; }
+.page-area.signature-area { display: grid; place-items: center; border: 1px dashed #127d98; color: #0d647b; background: #127d981f; font-size: 10px; text-align: center; }
+.editor-warning { display: flex; align-items: center; gap: 10px; }
+.editor-warning > span { flex: 1; }
+.signature-window { width: min(620px, 100%); display: grid; gap: 14px; align-content: start; }
+.signature-window:focus { outline: none; }
+.signature-window fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--editor-radius); }
+.signature-window legend { padding: 0 4px; font-size: 12px; font-weight: 600; }
+.signature-window .signature-toggle { display: flex; align-items: center; gap: 8px; }
+.signature-window .signature-toggle input { min-height: 0; margin: 0; accent-color: var(--accent); }
+.signature-window summary { cursor: pointer; font-size: 12px; }
+.signature-window details[open] summary { margin-bottom: 8px; }
+.signature-window .modal-actions { flex-wrap: wrap; }
