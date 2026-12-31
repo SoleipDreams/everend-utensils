@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import bisect
 import hashlib
 import html
 import io
@@ -23,8 +22,9 @@ except ImportError:  # pragma: no cover - compatibility with older PyMuPDF
 
 from . import pdf_signature
 from .pdf_image_edit import ImageEditor, ImageInspector, expand_scope, is_unchanged as is_unchanged_image
-from .pdf_text_edit import ANNOTATION_REASON, DIRECTION_REASON, PageTextEditor, content_origins, is_upright, links_kept, make_warning, needs_shaping, page_number
-from .pdf_text_fonts import standard_font as _standard_font
+from .pdf_text_edit import PageTextEditor, links_kept, make_warning, needs_shaping
+from .pdf_text_fonts import page_number, standard_font as _standard_font
+from .pdf_text_layout import describe_text
 
 if TYPE_CHECKING:
     from ..core.models import CancellationToken
@@ -94,7 +94,9 @@ def _run_baselines(runs: Any) -> list[float]:
     )
     lines: list[tuple[float, float]] = []
     for baseline, size in spans:
-        if lines and baseline - lines[-1][0] < 0.5 * max(size, lines[-1][1]):
+        # Smaller text next to a line is a superscript or a subscript, which can be quite far from it.
+        reach = 0.5 if not lines or min(size, lines[-1][1]) > 0.9 * max(size, lines[-1][1]) else 0.62
+        if lines and baseline - lines[-1][0] < reach * max(size, lines[-1][1]):
             if size > lines[-1][1]:
                 lines[-1] = (baseline, size)
         else:
@@ -113,6 +115,9 @@ def _is_unchanged_edit(item: dict[str, Any]) -> bool:
     if item_type not in {"edit_text", "replace_text"} or "original_text" not in payload:
         return False
     if payload.get("text") != payload.get("original_text"):
+        return False
+    alignment = (item.get("style") or {}).get("align")
+    if payload.get("original_align") and alignment and alignment != payload["original_align"]:
         return False
     if "original_runs" not in payload:
         return True
@@ -297,173 +302,11 @@ class PDFEditorProcessor:
             font_cache: dict[int, fitz.Font | None] = {}
             images = ImageInspector(document)
             for page_index, page in enumerate(document):
-                text_blocks: list[dict[str, Any]] = []
+                text_blocks = describe_text(page, font_cache)
+                text_block_count += len(text_blocks)
+                font_names.update(str(block["font"] or "Helvetica") for block in text_blocks)
                 image_blocks = images.describe(page)
                 image_count += len(image_blocks)
-                extracted = page.get_text("dict")
-                # Table borders can separate paragraphs even when their line spacing is ordinary.
-                horizontal_rules: list[tuple[float, float, float]] = []
-                vertical_rules: list[tuple[float, float, float]] = []
-                for drawing in page.get_drawings():
-                    color = drawing.get("color") or drawing.get("fill")
-                    if color and min(color) > 0.92:
-                        continue
-                    for shape in drawing.get("items", []):
-                        if shape[0] == "l":
-                            a, b = shape[1], shape[2]
-                            if abs(a.y - b.y) <= 1 and abs(a.x - b.x) >= 8:
-                                horizontal_rules.append(((a.y + b.y) / 2, min(a.x, b.x), max(a.x, b.x)))
-                            elif abs(a.x - b.x) <= 1 and abs(a.y - b.y) >= 8:
-                                vertical_rules.append(((a.x + b.x) / 2, min(a.y, b.y), max(a.y, b.y)))
-                        elif shape[0] == "re":
-                            r = shape[1]
-                            if r.width >= 8 and r.height <= 2:
-                                horizontal_rules.append(((r.y0 + r.y1) / 2, r.x0, r.x1))
-                            elif r.width <= 2 and r.height >= 8:
-                                vertical_rules.append(((r.x0 + r.x1) / 2, r.y0, r.y1))
-                            elif r.width >= 8 and drawing.get("color") is not None:
-                                horizontal_rules.extend(((r.y0, r.x0, r.x1), (r.y1, r.x0, r.x1)))
-                                if r.height >= 8:
-                                    vertical_rules.extend(((r.x0, r.y0, r.y1), (r.x1, r.y0, r.y1)))
-                # PDF font resource names may have a six-letter subset prefix.
-                font_xrefs: dict[str, list[int]] = {}
-
-                def font_key(name: str) -> str:
-                    name = name.split("+", 1)[-1]
-                    key = "".join(ch for ch in name.casefold() if ch.isalnum()).replace("regular", "")
-                    return key[:-2] if key.endswith("mt") else key
-
-                for resource in page.get_fonts(full=True):
-                    name = font_key(str(resource[3]))
-                    xref = int(resource[0])
-                    if xref not in font_xrefs.setdefault(name, []):
-                        font_xrefs[name].append(xref)
-
-                def matching_font_xref(name: str, text: str) -> int | None:
-                    type3 = re.fullmatch(r"Type3 \((\d+) 0 R\)", name)
-                    if type3 and any(int(type3[1]) in xrefs for xrefs in font_xrefs.values()):
-                        return int(type3[1])
-                    candidates = font_xrefs.get(font_key(name), [])
-                    if len(candidates) < 2:
-                        return candidates[0] if candidates else None
-                    for xref in candidates:
-                        if xref not in font_cache:
-                            try:
-                                data = document.extract_font(xref)[3]
-                                font_cache[xref] = fitz.Font(fontbuffer=data) if data else None
-                            except Exception:
-                                font_cache[xref] = None
-                    return max(candidates, key=lambda xref: sum(bool(font_cache[xref] and font_cache[xref].has_glyph(ord(ch))) for ch in text if not ch.isspace()))
-                raw_spans: dict[tuple[Any, ...], dict[str, Any]] | None = None
-
-                def span_key(span: dict[str, Any]) -> tuple[Any, ...]:
-                    return (str(span.get("font", "")), *(round(float(v), 2) for v in span["bbox"]))
-
-                def split_table_line(line: dict[str, Any]) -> list[dict[str, Any]]:
-                    nonlocal raw_spans
-                    x0, y0, x1, y1 = line["bbox"]
-                    mid_y = (y0 + y1) / 2
-                    boundaries = sorted({x for x, top, bottom in vertical_rules if x0 < x < x1 and top <= mid_y <= bottom})
-                    if not boundaries:
-                        return [line]
-                    groups: dict[int, list[dict[str, Any]]] = {}
-                    for span in line.get("spans", []):
-                        if not str(span.get("text", "")).strip():
-                            continue
-                        sx0, _, sx1, _ = span["bbox"]
-                        crossings = [x for x in boundaries if sx0 < x < sx1]
-                        if not crossings:
-                            groups.setdefault(bisect.bisect_right(boundaries, (sx0 + sx1) / 2), []).append(span)
-                            continue
-                        if raw_spans is None:
-                            raw = page.get_text("rawdict", flags=fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES)
-                            raw_spans = {span_key(raw_span): raw_span for raw_block in raw.get("blocks", []) if raw_block.get("type") == 0 for raw_line in raw_block.get("lines", []) for raw_span in raw_line.get("spans", [])}
-                        raw_span = raw_spans.get(span_key(span))
-                        if not raw_span:
-                            groups.setdefault(bisect.bisect_right(boundaries, (sx0 + sx1) / 2), []).append(span)
-                            continue
-                        char_groups: dict[int, list[dict[str, Any]]] = {}
-                        for char in raw_span.get("chars", []):
-                            cx0, _, cx1, _ = char["bbox"]
-                            if char.get("synthetic") and str(char.get("c", "")).isspace() and any(cx0 <= x <= cx1 for x in boundaries):
-                                continue
-                            char_groups.setdefault(bisect.bisect_right(boundaries, (cx0 + cx1) / 2), []).append(char)
-                        for key, chars in char_groups.items():
-                            text = "".join(str(char.get("c", "")) for char in chars)
-                            if not text.strip():
-                                continue
-                            bbox = (min(char["bbox"][0] for char in chars), min(char["bbox"][1] for char in chars), max(char["bbox"][2] for char in chars), max(char["bbox"][3] for char in chars))
-                            groups.setdefault(key, []).append({**span, "text": text, "bbox": bbox, "origin": chars[0].get("origin", span.get("origin"))})
-                    segments = []
-                    for key in sorted(groups):
-                        spans = groups[key]
-                        bbox = (min(span["bbox"][0] for span in spans), min(span["bbox"][1] for span in spans), max(span["bbox"][2] for span in spans), max(span["bbox"][3] for span in spans))
-                        segments.append({**line, "bbox": bbox, "spans": spans})
-                    return segments or [line]
-
-                own_letters = content_origins(page)
-                paragraph_counter = 0
-                current_paragraph_id: int | None = None
-                previous_line_bbox: tuple[float, float, float, float] | None = None
-                previous_font_size = 11.0
-                for block in extracted.get("blocks", []):
-                    if block.get("type") == 1:
-                        current_paragraph_id = None
-                        previous_line_bbox = None
-                        continue
-                    if block.get("type") != 0:
-                        continue
-                    for line in (segment for original_line in block.get("lines", []) for segment in split_table_line(original_line)):
-                        spans = [span for span in line.get("spans", []) if str(span.get("text", "")).strip()]
-                        if not spans:
-                            continue
-                        line_bbox = tuple(float(value) for value in line.get("bbox", spans[0]["bbox"]))
-                        line_text = "".join(str(span.get("text", "")) for span in spans).lstrip()
-                        line_font_size = max(float(span.get("size", 11)) for span in spans)
-                        starts_list_item = line_text.startswith(("•", "·", "▪", "●", "○"))
-                        starts_new_paragraph = current_paragraph_id is None or starts_list_item
-                        if previous_line_bbox is not None:
-                            vertical_step = line_bbox[1] - previous_line_bbox[1]
-                            size_reference = max(previous_font_size, line_font_size, 1.0)
-                            indent_change = abs(line_bbox[0] - previous_line_bbox[0]) > size_reference * 2.5
-                            same_line_or_out_of_order = vertical_step <= size_reference * 0.45
-                            previous_mid = (previous_line_bbox[1] + previous_line_bbox[3]) / 2
-                            current_mid = (line_bbox[1] + line_bbox[3]) / 2
-                            overlap_left = max(previous_line_bbox[0], line_bbox[0])
-                            overlap_right = min(previous_line_bbox[2], line_bbox[2])
-                            divider = any(previous_mid + size_reference * 0.35 < rule_y < current_mid - size_reference * 0.35
-                                          and min(overlap_right, rule_right) - max(overlap_left, rule_left) > 4
-                                          for rule_y, rule_left, rule_right in horizontal_rules)
-                            starts_new_paragraph = starts_new_paragraph or same_line_or_out_of_order or vertical_step > size_reference * 1.45 or indent_change or divider
-                        if starts_new_paragraph:
-                            current_paragraph_id = paragraph_counter
-                            paragraph_counter += 1
-                        for span in spans:
-                            text = str(span.get("text", ""))
-                            font_names.add(str(span.get("font") or "Helvetica"))
-                            text_block_count += 1
-                            x0, y0, x1, y1 = span["bbox"]
-                            text_blocks.append(
-                                {
-                                    # Some fonts map the space glyph to a no-break space, which neither wraps nor matches a search.
-                                    "text": text.replace("\u00a0", " "),
-                                    "bounds": {"x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0},
-                                    "font": span.get("font", "Helvetica"),
-                                    "font_xref": matching_font_xref(str(span.get("font", "")), text),
-                                    "ascender": span.get("ascender"),
-                                    "descender": span.get("descender"),
-                                    "size": span.get("size", 11),
-                                    "color": span.get("color", 0),
-                                    "paragraph_id": current_paragraph_id,
-                                    "origin": list(span.get("origin", (x0, y1))),
-                                    "flags": span.get("flags", 0),
-                                    # Text that the engine cannot rewrite yet, with the reason to show.
-                                    **({"locked_reason": DIRECTION_REASON} if not is_upright(line.get("dir", (1, 0)), line.get("wmode", 0))
-                                       else {"locked_reason": ANNOTATION_REASON} if own_letters is not None and tuple(round(value) for value in span["origin"]) not in own_letters else {}),
-                                }
-                            )
-                        previous_line_bbox = line_bbox
-                        previous_font_size = line_font_size
 
                 # Annotations are few in most documents, so they travel with their page.
                 annotations = [_describe_annotation(document, annot) for annot in page.annots() or [] if annot.type[1] in LISTED_ANNOTATIONS]
@@ -991,7 +834,7 @@ class PDFEditorProcessor:
                     and "".join(str(run.get("text", "")) for run in runs) == str(payload.get("text", ""))):
                 if text_editor is not None and not needs_shaping(str(payload.get("text", ""))):
                     text_editor.allow_substitutes = allow_font_fallback
-                    text_editor.write(item, rect, runs, opacity=opacity, alignment=str(style.get("align", "left")), scanned=scanned)
+                    text_editor.write(item, rect, runs, opacity=opacity, alignment=style.get("align"), scanned=scanned)
                     return text_editor.placed.get(id(item))
                 if text_editor is not None:
                     text_editor.warnings.append(make_warning(page_number(page), item.get("id"), "complex_script",
@@ -1006,7 +849,8 @@ class PDFEditorProcessor:
                     # Text that was made larger or smaller keeps the same proportion between lines.
                     largest = [max((float(run.get("size") or 11) for run in group if str(run.get("text", "")).strip()), default=11.0) for group in (runs, original_runs)]
                     line_pitch = (baselines[-1] - baselines[0]) / (len(baselines) - 1) * largest[0] / largest[1]
-                self._insert_rich_text(page, rect, runs, font_source, opacity, allow_font_fallback, str(style.get("align", "left")), first_baseline, line_pitch)
+                alignment = str(style.get("align") or (text_editor.original_alignment(item) if text_editor else "left"))
+                self._insert_rich_text(page, rect, runs, font_source, opacity, allow_font_fallback, alignment, first_baseline, line_pitch)
                 return rect, max((float(run.get("size") or 11) for run in runs), default=11.0)
             text = str(payload.get("text", ""))
             font_size = max(4.0, float(style.get("font_size", 14)))
