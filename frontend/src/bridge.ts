@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { BridgeResponse, EngineDiagnostics, Tool } from "./types";
+import type { BridgeResponse, EngineDiagnostics, FileEntry, Tool } from "./types";
 
 export type StartupStatus = { supported: boolean; enabled: boolean; explanation?: string | null };
 
@@ -43,6 +43,21 @@ export async function videoDependencies(): Promise<BridgeResponse> {
 
 export async function installVideoDependencies(): Promise<BridgeResponse> {
   return requestBridge("install_video_dependencies");
+}
+
+export type ExpandedPaths = { files: FileEntry[]; skipped: number; truncated: boolean };
+
+/** Turns folders into the files they contain. Files that were chosen one by one are kept. */
+export async function expandPaths(paths: string[], operationId?: string): Promise<ExpandedPaths> {
+  const response = await requestBridge("expand_paths", { paths, recursive: true, ...(operationId ? { operation_id: operationId } : {}) });
+  if (response.ok && Array.isArray(response.files)) {
+    return { files: response.files as FileEntry[], skipped: Number(response.skipped || 0), truncated: Boolean(response.truncated) };
+  }
+  // An engine from an older version does not know this command.
+  if (/desconocido/i.test(String(response.reason))) {
+    return { files: paths.map((path) => ({ path, name: path, extension: "" })), skipped: 0, truncated: false };
+  }
+  throw new Error(String(response.reason || "No se pudieron validar los archivos."));
 }
 
 export async function startOperation(

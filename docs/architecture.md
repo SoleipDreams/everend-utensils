@@ -1,9 +1,9 @@
 # Arquitectura
 
-Everend Utensils es una aplicación de escritorio local. La interfaz PySide6 coordina un núcleo independiente de Qt, lo que permite reutilizar las operaciones en una futura CLI o API sin duplicar lógica.
+Everend Utensils es una aplicación de escritorio local. La interfaz PySide6 coordina un núcleo independiente de Qt, lo que permite reutilizar las operaciones en la app Tauri, la CLI y MCP sin duplicar lógica.
 
 ```text
-GUI / futura CLI
+GUI / Tauri / CLI / MCP
        |
 OperationService  -> valida solicitudes y coordina salidas
        |
@@ -22,6 +22,16 @@ OutputManager + dependencias locales (pypdf, Pillow, Whisper...)
 4. Añade los controles de configuración en `src/gui/widgets/operation_config.py` si la operación necesita parámetros.
 5. Añade una prueba de núcleo en `tests/` que no requiera abrir la ventana.
 
+Cada definición indica cómo trata varios archivos con `batch_mode`:
+
+- `each`: procesa cada archivo por separado. `OperationService` aísla los errores, informa el avance por archivo (`item`) y solo falla si no se completa ninguno. El procesador recibe un único archivo.
+- `combine`: une todas las entradas en un resultado, en el orden recibido.
+- `single`: admite un solo archivo.
+
+`agent_only` oculta una operación de las interfaces gráficas y la mantiene en MCP y en la CLI. Es el caso de `edit_pdf`, porque las personas usan el editor visual.
+
+Los nombres de salida se piden a `available_path` o `available_folder` (`src/utils/file_manager.py`), que nunca reemplazan un archivo existente.
+
 Las operaciones deben recibir `Path`, devolver `Path` o datos serializables y lanzar errores accionables. Las dependencias pesadas o opcionales deben cargarse de forma diferida.
 
 ## Decisiones de distribución
@@ -34,7 +44,7 @@ Las operaciones deben recibir `Path`, devolver `Path` o datos serializables y la
 
 ## Integración MCP local
 
-El servidor MCP reutiliza `OperationRegistry` para publicar una herramienta por operación por lotes. Sus llamadas se validan y se envían a `JobManager`, que ejecuta el mismo `OperationService` de la app. El editor PDF interactivo queda fuera del catálogo remoto.
+El servidor MCP reutiliza `OperationRegistry` para publicar una herramienta por operación por lotes. Sus llamadas se validan y se envían a `JobManager`, que ejecuta el mismo `OperationService` de la app. El editor visual queda fuera del catálogo remoto; en su lugar, `edit_pdf` traduce una lista de instrucciones (`src/processors/pdf_edit_script.py`) al mismo manifiesto que exporta el editor.
 
 ```text
 Cliente MCP (STDIO o Streamable HTTP de loopback)

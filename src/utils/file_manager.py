@@ -8,6 +8,26 @@ from datetime import datetime
 from typing import Optional
 
 
+def available_path(path: Path) -> Path:
+    """Devuelve una ruta libre añadiendo _2, _3… para no sobrescribir resultados."""
+    candidate = path
+    index = 2
+    while candidate.exists():
+        candidate = path.with_name(f"{path.stem}_{index}{path.suffix}")
+        index += 1
+    return candidate
+
+
+def available_folder(path: Path) -> Path:
+    """Como available_path, pero respeta los puntos del nombre y reutiliza carpetas vacías."""
+    candidate = path
+    index = 2
+    while candidate.exists() and (not candidate.is_dir() or any(candidate.iterdir())):
+        candidate = path.with_name(f"{path.name}_{index}")
+        index += 1
+    return candidate
+
+
 class OutputManager:
     """Gestiona la organización de archivos de salida."""
     
@@ -29,6 +49,7 @@ class OutputManager:
             'image': self.base_output / "Images",
             'text': self.base_output / "Texts",
             'video': self.base_output / "Videos",
+            'audio': self.base_output / "Audio",
         }
         self.folders = folder_map if create_subfolders else {}
 

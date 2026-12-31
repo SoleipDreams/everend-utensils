@@ -2,9 +2,12 @@
 Procesador de operaciones con archivos PDF.
 Incluye: fusión, división, compresión, extracción, marcas de agua, conversiones.
 """
+import hashlib
 import io
 import logging
 import os
+import re
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
@@ -13,6 +16,8 @@ from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import letter
 import fitz  # PyMuPDF
+
+from ..utils.file_manager import available_path
 
 
 class PDFProcessor:
@@ -46,161 +51,201 @@ class PDFProcessor:
             raise Exception(f"Error al fusionar PDFs: {str(e)}")
     
     @staticmethod
-    def split_pdf(input_path: Path, output_folder: Path, 
-                  pages_per_file: Optional[int] = 1) -> List[Path]:
+    def parse_page_ranges(ranges: str, total_pages: int) -> List[List[int]]:
+        """Convierte «1-3,5,8-» en grupos de índices desde cero, uno por archivo."""
+        groups: List[List[int]] = []
+        for part in ranges.replace(";", ",").split(","):
+            part = part.strip()
+            if not part:
+                continue
+            match = re.fullmatch(r"(\d+)?\s*(-)?\s*(\d+)?", part)
+            if not match or not (match[1] or match[3]):
+                raise ValueError(f"Rango de páginas no válido: «{part}». Usa un formato como 1-3,5,8-.")
+            first = int(match[1] or 1)
+            last = int(match[3]) if match[3] else (total_pages if match[2] else first)
+            if first < 1 or last < first or last > total_pages:
+                raise ValueError(f"El rango «{part}» no existe en un PDF de {total_pages} páginas.")
+            groups.append(list(range(first - 1, last)))
+        if not groups:
+            raise ValueError("Indica al menos un rango de páginas.")
+        return groups
+
+    @staticmethod
+    def _open(input_path: Path) -> fitz.Document:
+        try:
+            document = fitz.open(str(input_path))
+        except (fitz.FileDataError, fitz.EmptyFileError) as exc:
+            raise ValueError("El archivo está dañado o no es un PDF válido.") from exc
+        if document.needs_pass:
+            document.close()
+            raise PermissionError("El PDF está protegido con contraseña. Ábrelo en el editor y exporta una copia sin protección.")
+        return document
+
+    @staticmethod
+    def split_pdf(input_path: Path, output_folder: Path,
+                  pages_per_file: Optional[int] = 1, page_ranges: str = "") -> List[Path]:
         """
         Divide un PDF en múltiples archivos.
-        
+
         Args:
             input_path: Ruta del PDF a dividir
             output_folder: Carpeta donde guardar los archivos divididos
             pages_per_file: Páginas por archivo (1 = una página por archivo)
-        
+            page_ranges: Rangos como «1-3,5,8-»; si se indican, cada uno genera un archivo
+
         Returns:
             Lista de Paths de los archivos generados
         """
-        output_folder.mkdir(parents=True, exist_ok=True)
-        reader = PdfReader(str(input_path))
-        total_pages = len(reader.pages)
-        output_files = []
-        
+        output_files: List[Path] = []
         try:
-            file_num = 1
-            page_num = 0
-            
-            while page_num < total_pages:
+            reader = PdfReader(str(input_path))
+            total_pages = len(reader.pages)
+            if page_ranges.strip():
+                groups = PDFProcessor.parse_page_ranges(page_ranges, total_pages)
+            else:
+                size = max(1, int(pages_per_file or 1))
+                groups = [list(range(start, min(start + size, total_pages))) for start in range(0, total_pages, size)]
+
+            output_folder.mkdir(parents=True, exist_ok=True)
+            for number, pages in enumerate(groups, start=1):
                 writer = PdfWriter()
-                
-                # Añadir páginas al archivo actual
-                for _ in range(pages_per_file):
-                    if page_num >= total_pages:
-                        break
-                    writer.add_page(reader.pages[page_num])
-                    page_num += 1
-                
-                # Guardar archivo
-                output_file = output_folder / f"{input_path.stem}_parte_{file_num}.pdf"
+                for page_index in pages:
+                    writer.add_page(reader.pages[page_index])
+                label = f"paginas_{pages[0] + 1}-{pages[-1] + 1}" if page_ranges.strip() else f"parte_{number}"
+                output_file = available_path(output_folder / f"{input_path.stem}_{label}.pdf")
                 with open(output_file, 'wb') as f:
                     writer.write(f)
-                
                 output_files.append(output_file)
-                file_num += 1
-            
             return output_files
         except Exception as e:
-            raise Exception(f"Error al dividir PDF: {str(e)}")
-    
+            raise Exception(f"Error al dividir PDF: {str(e)}") from e
+
+    # DPI máximo y calidad JPEG; «light» solo optimiza la estructura, sin tocar las imágenes.
+    COMPRESSION_LEVELS = {"light": None, "balanced": (150, 75), "strong": (96, 50)}
+
     @staticmethod
-    def compress_pdf(input_path: Path, output_path: Path, 
-                     quality: str = 'medium') -> Path:
+    def compress_pdf(input_path: Path, output_path: Path,
+                     compression: str = 'balanced') -> Path:
         """
-        Comprime un PDF reduciendo calidad de imágenes.
-        
+        Reduce el peso de un PDF sin rasterizar su texto.
+
         Args:
             input_path: Ruta del PDF a comprimir
             output_path: Ruta del PDF comprimido
-            quality: 'low', 'medium', 'high'
-        
+            compression: 'light', 'balanced' o 'strong'
+
         Returns:
-            Path del archivo comprimido
+            Path del archivo comprimido. Si no se logra reducir, contiene una copia del original.
         """
-        reader = PdfReader(str(input_path))
-        writer = PdfWriter()
-        
+        if compression not in PDFProcessor.COMPRESSION_LEVELS:
+            raise ValueError(f"Nivel de compresión no compatible: {compression}")
         try:
-            for page in reader.pages:
-                writer.add_page(page)
-            
-            # Aplicar compresión
-            for page in writer.pages:
-                page.compress_content_streams()
-            
-            with open(output_path, 'wb') as f:
-                writer.write(f)
-            
+            document = PDFProcessor._open(input_path)
+            try:
+                settings = PDFProcessor.COMPRESSION_LEVELS[compression]
+                if settings:
+                    dpi, quality = settings
+                    document.rewrite_images(dpi_threshold=dpi + 10, dpi_target=dpi, quality=quality, bitonal=False)
+                document.save(str(output_path), garbage=4, deflate=True, deflate_images=True, deflate_fonts=True, use_objstms=1)
+            finally:
+                document.close()
+            if output_path.stat().st_size >= input_path.stat().st_size:
+                shutil.copyfile(input_path, output_path)
             return output_path
         except Exception as e:
-            raise Exception(f"Error al comprimir PDF: {str(e)}")
-    
+            raise Exception(f"Error al comprimir PDF: {str(e)}") from e
+
     @staticmethod
     def extract_text(input_path: Path, output_path: Optional[Path] = None) -> str:
         """
         Extrae todo el texto de un PDF.
-        
+
         Args:
             input_path: Ruta del PDF
             output_path: Si se proporciona, guarda el texto en archivo
-        
+
         Returns:
             Texto extraído
         """
         try:
-            doc = fitz.open(str(input_path))
-            text = ""
-            
-            for page in doc:
-                text += page.get_text()
-            
-            doc.close()
-            
+            doc = PDFProcessor._open(input_path)
+            try:
+                text = "".join(page.get_text() for page in doc)
+            finally:
+                doc.close()
+
             if output_path:
                 with open(output_path, 'w', encoding='utf-8') as f:
                     f.write(text)
-            
+
             return text
         except Exception as e:
-            raise Exception(f"Error al extraer texto: {str(e)}")
-    
+            raise Exception(f"Error al extraer texto: {str(e)}") from e
+
     @staticmethod
-    def extract_images(input_path: Path, output_folder: Path) -> List[Path]:
+    def extract_images(input_path: Path, output_folder: Path,
+                       skip_duplicates: bool = False, min_size: int = 0) -> List[Path]:
         """
         Extrae todas las imágenes de un PDF.
-        
+
         Args:
             input_path: Ruta del PDF
-            output_folder: Carpeta donde guardar las imágenes
-        
+            output_folder: Carpeta donde guardar las imágenes; solo se crea si hay resultados
+            skip_duplicates: Guarda una sola vez las imágenes repetidas, por ejemplo un logotipo
+            min_size: Descarta imágenes cuyo ancho o alto sea menor, en píxeles
+
         Returns:
             Lista de Paths de las imágenes extraídas
         """
-        output_folder.mkdir(parents=True, exist_ok=True)
-        extracted_images = []
-        
+        extracted_images: List[Path] = []
+        seen: set = set()
         try:
-            doc = fitz.open(str(input_path))
-            
-            for page_num in range(len(doc)):
-                page = doc[page_num]
-                image_list = page.get_images()
-                
-                for img_index, img in enumerate(image_list):
-                    xref = img[0]
-                    base_image = doc.extract_image(xref)
-                    image_bytes = base_image["image"]
-                    image_ext = base_image["ext"]
+            doc = PDFProcessor._open(input_path)
+            try:
+                for page_num, page in enumerate(doc):
+                    for img_index, img in enumerate(page.get_images()):
+                        xref = img[0]
+                        if skip_duplicates and xref in seen:
+                            continue
+                        seen.add(xref)
+                        if min(img[2], img[3]) < min_size:
+                            continue
+                        base_image = doc.extract_image(xref)
+                        if not base_image:
+                            continue
+                        image_bytes = base_image["image"]
+                        image_ext = base_image["ext"]
 
-                    # PDFs often store transparency as a separate soft mask.
-                    # Recombine it with the image and save as PNG to retain alpha.
-                    smask_xref = int(base_image.get("smask", 0) or (img[1] if len(img) > 1 else 0))
-                    if smask_xref > 0:
-                        image_pixmap = fitz.Pixmap(doc, xref)
-                        mask_pixmap = fitz.Pixmap(doc, smask_xref)
-                        image_bytes = fitz.Pixmap(image_pixmap, mask_pixmap).tobytes("png")
-                        image_ext = "png"
+                        # PDFs often store transparency as a separate soft mask.
+                        # Recombine it with the image and save as PNG to retain alpha.
+                        smask_xref = int(base_image.get("smask", 0) or img[1] or 0)
+                        if smask_xref > 0:
+                            image_pixmap = fitz.Pixmap(doc, xref)
+                            if image_pixmap.n > 3:  # PNG no admite CMYK
+                                image_pixmap = fitz.Pixmap(fitz.csRGB, image_pixmap)
+                            mask_pixmap = fitz.Pixmap(doc, smask_xref)
+                            try:
+                                image_bytes = fitz.Pixmap(image_pixmap, mask_pixmap).tobytes("png")
+                            except Exception:  # máscara con otro tamaño: se conserva la imagen sin alfa
+                                image_bytes = image_pixmap.tobytes("png")
+                            image_ext = "png"
 
-                    image_ext = PDFProcessor._detect_image_extension(image_bytes, image_ext)
-                    
-                    image_path = output_folder / f"{input_path.stem}_page{page_num + 1}_img{img_index + 1}.{image_ext}"
-                    
-                    with open(image_path, 'wb') as img_file:
-                        img_file.write(image_bytes)
-                    
-                    extracted_images.append(image_path)
-            
-            doc.close()
+                        if skip_duplicates:
+                            digest = hashlib.sha256(image_bytes).digest()
+                            if digest in seen:
+                                continue
+                            seen.add(digest)
+
+                        image_ext = PDFProcessor._detect_image_extension(image_bytes, image_ext)
+                        output_folder.mkdir(parents=True, exist_ok=True)
+                        image_path = available_path(output_folder / f"{input_path.stem}_page{page_num + 1}_img{img_index + 1}.{image_ext}")
+                        image_path.write_bytes(image_bytes)
+                        extracted_images.append(image_path)
+            finally:
+                doc.close()
             return extracted_images
         except Exception as e:
-            raise Exception(f"Error al extraer imágenes: {str(e)}")
+            raise Exception(f"Error al extraer imágenes: {str(e)}") from e
 
     @staticmethod
     def _detect_image_extension(image_bytes: bytes, fallback: str) -> str:
@@ -244,38 +289,32 @@ class PDFProcessor:
             Path del archivo con marca de agua
         """
         try:
-            doc = fitz.open(str(input_path))
-            
-            for page in doc:
-                # Obtener dimensiones de la página
-                rect = page.rect
-                
-                # Añadir marca de agua diagonal en el centro
-                text_writer = fitz.TextWriter(rect)
-                
-                # Calcular posición central
-                fontsize = 50
-                text_length = fitz.get_text_length(watermark_text, fontsize=fontsize)
-                x = (rect.width - text_length) / 2
-                y = rect.height / 2
-                
-                # Insertar texto
-                page.insert_text(
-                    (x, y),
-                    watermark_text,
-                    fontsize=fontsize,
-                    rotate=45,
-                    color=(0.5, 0.5, 0.5),
-                    overlay=True
-                )
-            
-            doc.save(str(output_path))
-            doc.close()
-            
+            doc = PDFProcessor._open(input_path)
+            try:
+                for page in doc:
+                    # Se dibuja en el espacio sin rotar para que siga la orientación visible.
+                    rect = page.rect * page.derotation_matrix
+                    center = fitz.Point((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2)
+                    diagonal = (rect.width ** 2 + rect.height ** 2) ** 0.5
+                    fontsize = min(72.0, 0.7 * diagonal / max(1.0, fitz.get_text_length(watermark_text, fontsize=1)))
+                    length = fitz.get_text_length(watermark_text, fontsize=fontsize)
+                    page.insert_text(
+                        fitz.Point(center.x - length / 2, center.y + fontsize * 0.35),
+                        watermark_text,
+                        fontsize=fontsize,
+                        morph=(center, fitz.Matrix(45 + page.rotation)),
+                        color=(0.5, 0.5, 0.5),
+                        fill_opacity=opacity,
+                        overlay=True,
+                    )
+                doc.save(str(output_path), garbage=1, deflate=True)
+            finally:
+                doc.close()
+
             return output_path
         except Exception as e:
-            raise Exception(f"Error al añadir marca de agua: {str(e)}")
-    
+            raise Exception(f"Error al añadir marca de agua: {str(e)}") from e
+
     @staticmethod
     def add_image_to_pdf(input_path: Path, image_path: Path, 
                         output_path: Path, page_num: int = 0,

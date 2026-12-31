@@ -45,6 +45,47 @@ class YouTubeProcessorTests(unittest.TestCase):
             "best[height<=1080][ext=mp4]/best[height<=1080]/best",
         )
 
+    def test_audio_selector_accepts_direct_video_links_with_unknown_codec(self):
+        self.assertEqual(
+            YouTubeProcessor._format_selector("720", "mp3", ffmpeg_available=True),
+            "bestaudio/best[acodec!=?none]",
+        )
+
+    def test_audio_result_uses_postprocessed_file_and_keeps_existing_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output_folder = Path(directory)
+            existing = output_folder / "Example [abc123].mp3"
+            existing.write_bytes(b"first download")
+
+            class FakeYoutubeDL:
+                def __init__(self, options):
+                    self.options = options
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+                def extract_info(self, _url, download=True):
+                    source = Path(self.options["outtmpl"]).parent / "Example [abc123].webm"
+                    source.write_bytes(b"source")
+                    audio = source.with_suffix(".mp3")
+                    audio.write_bytes(b"new audio")
+                    return {"requested_downloads": [{"filepath": str(audio), "_filename": str(source)}]}
+
+            fake_module = types.SimpleNamespace(YoutubeDL=FakeYoutubeDL)
+            with patch.object(YouTubeProcessor, "dependency_status", return_value={"ok": True}), patch.object(
+                YouTubeProcessor, "_ffmpeg_path", return_value=Path("ffmpeg")
+            ), patch.dict(sys.modules, {"yt_dlp": fake_module}):
+                result = YouTubeProcessor().download_video("https://youtu.be/abc123", output_folder, container="mp3")
+
+            output = output_folder / "Example [abc123]_2.mp3"
+            self.assertEqual(result["output_path"], output)
+            self.assertEqual(existing.read_bytes(), b"first download")
+            self.assertEqual(output.read_bytes(), b"new audio")
+            self.assertCountEqual(output_folder.iterdir(), [existing, output])
+
     def test_dependency_status_is_serializable(self):
         status = YouTubeProcessor.dependency_status()
 

@@ -35,8 +35,14 @@ import {
   Wrench,
   ExternalLink,
 } from "lucide-react";
-import { audioDependencies, cancelOperation, createRequestId, engineDiagnostics, installAudioDependencies, installVideoDependencies, openExternal, openFile, openPath, requestBridge, startOperation, videoDependencies } from "./bridge";
-import type { AudioDependency, BridgeEvent, EngineDiagnostics, ImageFormat, OutputSettings, Tool } from "./types";
+import { audioDependencies, cancelOperation, createRequestId, engineDiagnostics, expandPaths, installAudioDependencies, installVideoDependencies, openExternal, openFile, openPath, requestBridge, startOperation, videoDependencies } from "./bridge";
+import type { AudioDependency, BatchItem, BridgeEvent, EngineDiagnostics, ImageFormat, OutputSettings, Tool } from "./types";
+import FileList from "./batch/FileList";
+import MixedFiles from "./batch/MixedFiles";
+import BatchParameter, { isBatchParameter } from "./batch/BatchParameter";
+import { BatchProgress, BatchResults } from "./batch/BatchStatus";
+import { batchCopy } from "./batch/copy";
+import { acceptsExtension, applyItemEvent, batchModeOf, cleanParameters, compatible, groupByKind, mergePaths, pendingItems, toEntries, unfinished, validPageRanges } from "./batch/logic";
 import { getParameterLabel, getToolCopy, getTranslation, isLanguage, languageOptions, localizeError, type Language } from "./i18n";
 
 type Mode = "automatic" | "directed";
@@ -53,6 +59,8 @@ const INTRO_MIN_DURATION = 2400;
 const repositoryUrl = "https://github.com/SoleipDreams/everend-utensils";
 const donationUrl = "https://ko-fi.com/heinzdbv";
 const PDFEditor = lazy(() => import("./editor/PDFEditor"));
+const downloadVideoFormats = [["mp4", "MP4"], ["webm", "WebM"]];
+const convertVideoFormats = [["mp4", "MP4"], ["mov", "MOV"], ["mkv", "MKV"], ["webm", "WebM"], ["avi", "AVI"]];
 
 const plannedEditors: Tool[] = [
   { operation_id: "raw_photo_editor", label: "Photo RAW editor", category: "Imágenes", description: "Revela fotos RAW de forma no destructiva.", extensions: [".dng", ".nef", ".cr2", ".cr3", ".arw", ".orf", ".rw2", ".raf", ".srw", ".pef", ".3fr", ".iiq"], min_files: 1, max_files: 1, parameters: [], dependency_hint: null, execution_mode: "editor", availability: "planned" },
@@ -85,10 +93,37 @@ function parentDirectory(path: string): string {
   return path.slice(0, separator);
 }
 
+function VideoLinksField({ value, onChange, language }: {
+  value: string;
+  onChange: (value: string) => void;
+  language: Language;
+}) {
+  const label = language === "es" ? "Enlaces de video" : "Video links";
+  return (
+    <textarea
+      aria-label={label}
+      placeholder={language === "es" ? "Pega uno o varios enlaces de video" : "Paste one or more video links"}
+      rows={3}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      onPaste={(event) => {
+        const links = event.clipboardData.getData("text/plain").trim().split(/\s+/);
+        if (!links.every((link) => /^https?:\/\//i.test(link))) return;
+        event.preventDefault();
+        const existing = value.trim().split(/\s+/).filter(Boolean);
+        onChange([...new Set([...existing, ...links])].join("\n"));
+      }}
+    />
+  );
+}
+
 function defaultParameters(tool: Tool, imageFormats: ImageFormat[], language: Language): Record<string, unknown> {
   switch (tool.operation_id) {
     case "youtube_download": return { url: "", quality: "1080", format: "mp4" };
-    case "split_pdf": return { pages_per_file: 1 };
+    case "split_pdf": return { pages_per_file: 1, page_ranges: "" };
+    case "extract_images": return { group_by_file: true, skip_duplicates: true, min_size: 0 };
+    case "pdf_to_images": return { group_by_file: true, dpi: 200 };
+    case "compress_pdf": return { compression: "balanced" };
     case "add_watermark": return { watermark_text: "" };
     case "resize_image": return { width: 800, height: 600 };
     case "enhance_image": return { scale: 4, tile_size: 256 };
@@ -99,12 +134,6 @@ function defaultParameters(tool: Tool, imageFormats: ImageFormat[], language: La
     case "audio_to_text": return { language, model: "base" };
     default: return {};
   }
-}
-
-function compatible(tool: Tool, paths: string[]): boolean {
-  if (paths.length < tool.min_files) return false;
-  if (tool.max_files !== null && paths.length > tool.max_files) return false;
-  return paths.every((path) => tool.extensions.includes(`.${path.split(".").pop()?.toLowerCase()}`));
 }
 
 function clampCropRect(rect: CropRect, imageWidth: number, imageHeight: number): CropRect {
@@ -291,6 +320,7 @@ function App() {
   const [cropPreviewLoading, setCropPreviewLoading] = useState(false);
   const [cropPreviewError, setCropPreviewError] = useState<string | null>(null);
   const [outputs, setOutputs] = useState<string[]>([]);
+  const [downloadErrors, setDownloadErrors] = useState<NonNullable<NonNullable<BridgeEvent["metadata"]>["download_errors"]>>([]);
   const [progress, setProgress] = useState(0);
   const [consoleLines, setConsoleLines] = useState<string[]>([]);
   const [consoleVisible, setConsoleVisible] = useState(false);
@@ -309,6 +339,13 @@ function App() {
   const [checkingVideoDependencies, setCheckingVideoDependencies] = useState(false);
   const [installingVideoDependencies, setInstallingVideoDependencies] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [fileSizes, setFileSizes] = useState<Record<string, number>>({});
+  const [batchItems, setBatchItems] = useState<BatchItem[]>([]);
+  const batchItemsRef = useRef<BatchItem[]>([]);
+  // Files that were already completed when the user retries only the rest.
+  const completedBefore = useRef<BatchItem[]>([]);
+  const copyBatch = batchCopy(language);
   const activeRequestId = useRef<string | null>(null);
   const introStartedAt = useRef(performance.now());
   const introDismissed = useRef(false);
@@ -384,6 +421,11 @@ function App() {
       active = false;
     };
   }, [selectedFiles, selectedTool?.operation_id, stage]);
+
+  function updateBatchItems(items: BatchItem[]) {
+    batchItemsRef.current = items;
+    setBatchItems(items);
+  }
 
   const enterEditorWindow = useCallback(async () => {
     if (!isTauriRuntime || editorWindowMode === "unchanged" || editorWindowActive.current) return;
@@ -473,6 +515,7 @@ function App() {
           : "The Python bridge does not recognize the FFmpeg check. Exit Everend Utensils from the tray icon, then reopen it.");
       }
       setTools(response.tools);
+      setSelectedTool((current) => response.tools?.find((tool) => tool.operation_id === current?.operation_id) ?? current);
       setImageFormats(formatsResponse.formats);
       setOutputSettings(outputSettingsResponse.output_settings);
       setAudioDependencyState({ ok: Boolean(audioResponse.ok), dependencies: audioResponse.dependencies, installable: audioResponse.installable !== false });
@@ -599,25 +642,83 @@ function App() {
     }
   }, [imageFormats, language]);
 
+  const changeFiles = useCallback((paths: string[]) => {
+    setNotice(null);
+    setError(null);
+    if (!paths.length) {
+      setSelectedFiles([]);
+      setCompatibleTools([]);
+      if (stage === "tools") setSelectedTool(null);
+      setStage("dashboard");
+      return;
+    }
+    setSelectedFiles(paths);
+    setCompatibleTools(tools.filter((tool) => compatible(tool, paths)));
+  }, [stage, tools]);
+
   const handleFiles = useCallback(async (paths: string[]) => {
     if (engineState !== "online") {
       setError(t("errorEngine"));
       return;
     }
-    const cleanPaths = Array.from(new Set(paths.filter(Boolean)));
-    if (!cleanPaths.length) return;
+    // A drop must not replace the files of a running job or an open editor.
+    if (stage === "processing" || stage === "editor") return;
+    const requested = Array.from(new Set(paths.filter(Boolean)));
+    if (!requested.length) return;
+    const targetTool = stage === "tools" ? null : selectedTool;
     setError(null);
-    setOutputs([]);
-    if (selectedTool) {
-      await acceptForTool(selectedTool, cleanPaths);
+    setNotice(null);
+    setLoading(true);
+    let added: string[] = [];
+    let skipped = 0;
+    let truncated = false;
+    try {
+      const expanded = await expandPaths(requested, targetTool?.operation_id);
+      added = expanded.files.map((file) => file.path);
+      skipped = expanded.skipped;
+      truncated = expanded.truncated;
+      setFileSizes((current) => ({ ...current, ...Object.fromEntries(expanded.files.filter((file) => file.size_bytes !== undefined).map((file) => [file.path, file.size_bytes as number])) }));
+    } catch (expandError) {
+      setError(localizeError(expandError instanceof Error ? expandError.message : t("errorValidate"), language));
+      return;
+    } finally {
+      setLoading(false);
+    }
+    if (targetTool) {
+      const accepted = added.filter((path) => acceptsExtension(targetTool, path));
+      if (accepted.length) {
+        skipped += added.length - accepted.length;
+        added = accepted;
+      }
+    }
+    const messages = [skipped > 0 && copyBatch.skipped(skipped), truncated && copyBatch.truncated].filter(Boolean).join(" ");
+    if (!added.length) {
+      setError(copyBatch.noFilesFound);
       return;
     }
-    const matches = tools.filter((tool) => compatible(tool, cleanPaths));
-    setSelectedFiles(cleanPaths);
+    const appending = selectedFiles.length > 0 && (stage === "tools" || (stage === "config" && targetTool?.max_files === null));
+    if (appending) {
+      if (targetTool && !added.some((path) => acceptsExtension(targetTool, path))) {
+        setError(t("errorIncompatible"));
+        return;
+      }
+      changeFiles(mergePaths(selectedFiles, added));
+      setNotice(messages || null);
+      return;
+    }
+    setOutputs([]);
+    if (targetTool) {
+      await acceptForTool(targetTool, added);
+      setNotice(messages || null);
+      return;
+    }
+    const matches = tools.filter((tool) => compatible(tool, added));
+    setSelectedFiles(added);
     setCompatibleTools(matches);
     setStage("tools");
-    if (!matches.length) setError(t("errorNoCompatible"));
-  }, [acceptForTool, engineState, mode, selectedTool, tools, language]);
+    setNotice(messages || null);
+    if (!matches.length && !groupByKind(added, tools).some((group) => group.kind !== "other")) setError(t("errorNoCompatible"));
+  }, [acceptForTool, changeFiles, engineState, selectedFiles, selectedTool, stage, tools, language]);
 
   const handleFilesRef = useRef(handleFiles);
   handleFilesRef.current = handleFiles;
@@ -642,8 +743,27 @@ function App() {
       if (payload.id !== activeRequestId.current) return;
       if (payload.type === "progress") setProgress(Number(payload.value || 0));
       if (payload.type === "console") setConsoleLines((current) => [...current, String(payload.message || payload.reason || "")].filter(Boolean).slice(-200));
-      if (payload.type === "error") { setRunning(false); setCancelRequested(false); setStage("config"); setError(localizeError(payload.reason || getTranslation(languageRef.current, "errorOperation"), languageRef.current)); }
-      if (payload.type === "result" && payload.ok) { setRunning(false); setCancelRequested(false); setProgress(100); setOutputs(payload.output_files || []); setStage("results"); }
+      if (payload.type === "item") updateBatchItems(applyItemEvent(batchItemsRef.current, payload));
+      if (payload.type === "error") {
+        setRunning(false); setCancelRequested(false);
+        setError(localizeError(payload.reason || getTranslation(languageRef.current, "errorOperation"), languageRef.current));
+        // Keep what was finished before the job stopped, so it can be opened and the rest retried.
+        const items = [...completedBefore.current, ...batchItemsRef.current.map((item) => item.status === "running" ? { ...item, status: "pending" as const } : item)];
+        const finished = items.filter((item) => item.status === "completed");
+        if (finished.length) {
+          updateBatchItems(items); setOutputs(finished.flatMap((item) => item.output_files)); setDownloadErrors([]);
+          setNotice(batchCopy(languageRef.current).stopped); setStage("results");
+        } else setStage("config");
+      }
+      if (payload.type === "result" && payload.ok) {
+        setRunning(false); setCancelRequested(false); setProgress(100);
+        const reported = payload.metadata?.items ?? batchItemsRef.current.map((item, index) => ({ ...item, status: "completed" as const, output_files: index === 0 ? payload.output_files ?? [] : [] }));
+        // Only tools that work file by file have a result per file.
+        const items = batchItemsRef.current.length ? [...completedBefore.current, ...reported] : [];
+        updateBatchItems(items);
+        setOutputs([...completedBefore.current.flatMap((item) => item.output_files), ...(payload.output_files || [])]);
+        setDownloadErrors(payload.metadata?.download_errors ?? []); setStage("results");
+      }
     }).then((cleanup) => { if (active) unlisten = cleanup; else cleanup(); });
     return () => { active = false; unlisten?.(); };
   }, []);
@@ -662,17 +782,17 @@ function App() {
     const sourceTool = guidedCatalog.find((tool) => tool.category === category) || tools.find((tool) => tool.category === category);
     return sourceTool ? getToolCopy(sourceTool, language).category : category;
   };
-  const toolCountLabel = (count: number) => `${count} ${t("available")}`;
+  const toolCountLabel = (count: number) => language === "es" ? `${count} ${count === 1 ? "disponible" : "disponibles"}` : `${count} ${t("available")}`;
 
   function chooseMode(nextMode: Mode) {
-    setMode(nextMode); setStage("dashboard"); setSelectedTool(null); setSelectedFiles([]); setCompatibleTools([]); setDirectedCategory(""); setYoutubeUrl(""); setError(null);
+    setNotice(null); setMode(nextMode); setStage("dashboard"); setSelectedTool(null); setSelectedFiles([]); setCompatibleTools([]); setDirectedCategory(""); setYoutubeUrl(""); setError(null);
   }
 
   function startYoutubeFromAutomatic() {
     const url = youtubeUrl.trim();
     if (!youtubeTool) return;
     if (!url) {
-      setError(language === "es" ? "Pega una URL de video antes de continuar." : "Paste a video URL before continuing.");
+      setError(language === "es" ? "Pega al menos un enlace de video." : "Paste at least one video link.");
       return;
     }
     setSelectedTool(youtubeTool);
@@ -714,14 +834,37 @@ function App() {
 
   async function pickFiles() {
     if (engineState !== "online") return;
-    const selected = await open({ multiple: selectedTool?.max_files !== 1, directory: false, title: t("chooseFilesDialog") });
+    const targetTool = stage === "tools" ? null : selectedTool;
+    const selected = await open({
+      multiple: targetTool?.max_files !== 1,
+      directory: false,
+      title: t("chooseFilesDialog"),
+      ...(targetTool?.extensions.length ? { filters: [{ name: toolCopy(targetTool).category, extensions: targetTool.extensions.map((extension) => extension.slice(1)) }] } : {}),
+    });
     const paths = selected ? (Array.isArray(selected) ? selected : [selected]) : [];
     await handleFiles(paths);
   }
 
+  async function pickFolder() {
+    if (engineState !== "online") return;
+    const selected = await open({ directory: true, multiple: true, title: copyBatch.chooseFolder });
+    await handleFiles(selected ? (Array.isArray(selected) ? selected : [selected]) : []);
+  }
+
+  function goBackFromConfig() {
+    setError(null); setNotice(null);
+    if (mode === "automatic" && selectedFiles.length) {
+      setCompatibleTools(tools.filter((tool) => compatible(tool, selectedFiles)));
+      setStage("tools");
+    } else setStage("dashboard");
+  }
+
+  const fileList = (canAdd: boolean, reorderable: boolean) => selectedFiles.length > 0 && <FileList files={toEntries(selectedFiles, fileSizes)} language={language} canAdd={canAdd} reorderable={reorderable} disabled={loading} onChange={changeFiles} onAddFiles={() => void pickFiles()} onAddFolder={() => void pickFolder()} />;
+
   function chooseTool(tool: Tool) {
     if (tool.availability === "planned") { setError(t("editorComingSoon")); return; }
     rememberRecentTool(tool);
+    if (tool.execution_mode === "editor" && mode === "automatic" && selectedFiles.length === 1) { void acceptForTool(tool, selectedFiles); return; }
     if (tool.execution_mode === "editor") {
       setSelectedTool(tool);
       setError(null);
@@ -764,29 +907,58 @@ function App() {
 
   function updateParameter(name: string, value: unknown) { setParameters((current) => ({ ...current, [name]: value })); }
 
-  async function runOperation() {
+  const isDownloader = selectedTool?.operation_id === "youtube_download";
+  const isVideoConverter = selectedTool?.operation_id === "convert_video";
+  const videoFormats = isDownloader ? downloadVideoFormats : convertVideoFormats;
+  const audioFormats = selectedTool?.output_formats?.filter((format) => !videoFormats.some(([video]) => video === format)) ?? [];
+  const downloadingAudio = isDownloader && audioFormats.includes(String(parameters.format));
+  const convertingAudio = isVideoConverter && audioFormats.includes(String(parameters.container));
+  const requiresFFmpeg = isVideoConverter || downloadingAudio;
+  const visibleParameters = selectedTool?.parameters.filter((name) =>
+    !(downloadingAudio && name === "quality") && !(convertingAudio && name === "profile") && !(name === "group_by_file" && selectedFiles.length < 2)
+  ) ?? [];
+  const plan = selectedTool ? batchModeOf(selectedTool) : "single";
+  const missingFiles = Boolean(selectedTool && selectedFiles.length < selectedTool.min_files);
+  const invalidRanges = !validPageRanges(String(parameters.page_ranges ?? ""));
+
+  async function runOperation(files = selectedFiles, finished: BatchItem[] = []) {
     if (!selectedTool || engineState !== "online") return;
     if (selectedTool.operation_id === "audio_to_text" && !audioDependencyState?.ok) {
       setError(language === "es" ? "Instala Whisper y FFmpeg antes de continuar." : "Install Whisper and FFmpeg before continuing.");
       return;
     }
-    if (selectedTool.operation_id === "convert_video" && !videoDependencyState?.ok) {
-      setError(language === "es" ? "Instala FFmpeg antes de convertir videos." : "Install FFmpeg before converting videos.");
+    if (requiresFFmpeg && !videoDependencyState?.ok) {
+      setError(language === "es" ? "Instala FFmpeg antes de continuar." : "Install FFmpeg before continuing.");
       return;
     }
     if (selectedTool.operation_id === "add_watermark" && !String(parameters.watermark_text || "").trim()) { setError(t("errorWatermark")); return; }
     if (selectedTool.operation_id === "youtube_download" && !String(parameters.url || "").trim()) {
-      setError(language === "es" ? "Introduce una URL de video antes de continuar." : "Enter a video URL before continuing.");
+      setError(language === "es" ? "Pega al menos un enlace de video." : "Paste at least one video link.");
       return;
     }
+    if (isDownloader && !selectedTool.accepts_multiple_urls && String(parameters.url).trim().split(/\s+/).length > 1) {
+      setError(language === "es"
+        ? "Reinicia Everend Utensils para cargar el motor de descargas múltiples."
+        : "Restart Everend Utensils to load the engine for multiple downloads.");
+      return;
+    }
+    completedBefore.current = finished;
+    updateBatchItems(batchModeOf(selectedTool) === "each" ? pendingItems(files) : []);
+    setNotice(null);
     const requestId = createRequestId("run_operation");
-    activeRequestId.current = requestId; setError(null); setProgress(0); setConsoleLines([]); setConsoleVisible(true); setCancelRequested(false); setRunning(true); setStage("processing");
+    activeRequestId.current = requestId; setError(null); setProgress(0); setConsoleLines([]); setConsoleVisible(files.length <= 1); setCancelRequested(false); setRunning(true); setStage("processing");
     try {
-      const accepted = await startOperation(requestId, selectedTool, selectedFiles, parameters);
+      const accepted = await startOperation(requestId, selectedTool, files, cleanParameters(parameters));
       if (!accepted.ok) throw new Error(String(accepted.reason || t("errorStart")));
     } catch (operationError) {
       setRunning(false); setCancelRequested(false); setStage("config"); setError(localizeError(operationError instanceof Error ? operationError.message : t("errorStart"), language));
     }
+  }
+
+  function retryUnfinished() {
+    const pending = unfinished(batchItems).map((item) => item.input);
+    setSelectedFiles(pending);
+    void runOperation(pending, batchItems.filter((item) => item.status === "completed"));
   }
 
   async function cancelRunningOperation() {
@@ -800,6 +972,7 @@ function App() {
   }
 
   function resetFlow() {
+    setNotice(null); updateBatchItems([]); completedBefore.current = [];
     setStage("dashboard"); setSelectedFiles([]); setSelectedTool(null); setCompatibleTools([]); setOutputs([]); setParameters({}); setYoutubeUrl(""); setProgress(0); setConsoleLines([]); setConsoleVisible(false); setCancelRequested(false); setError(null);
   }
 
@@ -824,10 +997,28 @@ function App() {
 
   const renderParameter = (name: string) => {
     const value = parameters[name] ?? "";
-    if (name === "url") return <input aria-label={getParameterLabel(name, language)} type="url" value={String(value)} placeholder="https://…" onChange={(event) => updateParameter(name, event.target.value)} />;
+    if (name === "url") return <VideoLinksField value={String(value)} onChange={(links) => updateParameter(name, links)} language={language} />;
     if (name === "quality" && selectedTool?.operation_id === "youtube_download") return <select aria-label={getParameterLabel(name, language)} value={String(value)} onChange={(event) => updateParameter(name, event.target.value)}><option value="best">{language === "es" ? "Mejor disponible" : "Best available"}</option><option value="2160">2160p (4K)</option><option value="1440">1440p</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="360">360p</option></select>;
-    if (name === "format" && selectedTool?.operation_id === "youtube_download") return <select aria-label={getParameterLabel(name, language)} value={String(value)} onChange={(event) => updateParameter(name, event.target.value)}><option value="mp4">MP4</option><option value="webm">WebM</option></select>;
-    if (name === "container" && selectedTool?.operation_id === "convert_video") return <select aria-label={getParameterLabel(name, language)} value={String(value)} onChange={(event) => { const container = event.target.value; updateParameter(name, container); if (container !== "mov" && parameters.profile === "editing") updateParameter("profile", "compatible"); }}>{[["mp4", "MP4"], ["mov", "MOV"], ["mkv", "MKV"], ["webm", "WebM"], ["avi", "AVI"]].map(([container, label]) => <option value={container} key={container}>{label}</option>)}</select>;
+    const isDownloadFormat = name === "format" && selectedTool?.operation_id === "youtube_download";
+    if (isDownloadFormat || (name === "container" && selectedTool?.operation_id === "convert_video")) {
+      const label = getParameterLabel("container", language);
+      return (
+        <select aria-label={label} value={String(value)} onChange={(event) => {
+          const format = event.target.value;
+          updateParameter(name, format);
+          if (!isDownloadFormat && format !== "mov" && parameters.profile === "editing") {
+            updateParameter("profile", "compatible");
+          }
+        }}>
+          <optgroup label={selectedTool ? toolCopy(selectedTool).category : "Video"}>
+            {videoFormats.map(([format, caption]) => <option value={format} key={format}>{caption}</option>)}
+          </optgroup>
+          {audioFormats.length > 0 && <optgroup label={t("audio")}>
+            {audioFormats.map((format) => <option value={format} key={format}>{format.toUpperCase()}</option>)}
+          </optgroup>}
+        </select>
+      );
+    }
     if (name === "profile" && selectedTool?.operation_id === "convert_video") return <select aria-label={getParameterLabel(name, language)} value={String(value)} onChange={(event) => { const profile = event.target.value; updateParameter(name, profile); if (profile === "editing") updateParameter("container", "mov"); }}>{[["compatible", language === "es" ? "Compatible · estándar" : "Compatible · standard"], ["editing", language === "es" ? "Edición · ProRes 422 (MOV)" : "Editing · ProRes 422 (MOV)"]].map(([profile, label]) => <option value={profile} key={profile}>{label}</option>)}</select>;
     if (name === "watermark_text") return <input aria-label={getParameterLabel(name, language)} value={String(value)} placeholder={t("exampleWatermark")} onChange={(event) => updateParameter(name, event.target.value)} />;
     if (name === "language") return <select aria-label={getParameterLabel(name, language)} value={String(value)} onChange={(event) => updateParameter(name, event.target.value)}>{languageOptions.map((option) => <option value={option.value} key={option.value}>{option.nativeLabel}</option>)}</select>;
@@ -839,16 +1030,18 @@ function App() {
     return <input aria-label={getParameterLabel(name, language)} type="number" min={min} max={max} value={Number(value)} onChange={(event) => updateParameter(name, Number(event.target.value))} />;
   };
 
+  const renderOutput = (path: string) => <div key={path} className="output-row"><button type="button" className="output-file-main" onClick={() => void openOutput(path)} title={t("openFile")}><FileText size={18} /><span>{fileName(path)}<small>{path}</small></span></button><div className="output-actions"><button type="button" className="output-action" onClick={() => void openOutputFolder(path)} title={t("openFolder")} aria-label={`${t("openFolder")}: ${fileName(path)}`}><FolderOpen size={17} /></button><button type="button" className="output-action" onClick={() => void openOutput(path)} title={t("openFile")} aria-label={`${t("openFile")}: ${fileName(path)}`}><ExternalLink size={16} /></button></div></div>;
+
   const audioCopy = language === "es"
     ? { eyebrow: "COMPROBADOR DE AUDIO", title: "Dependencias listas para transcribir", description: "Comprueba el entorno y habilita la transcripción cuando todo esté preparado.", installed: "Instalado", missing: "Falta instalar", install: "Instalar dependencias", installing: "Instalando…", refresh: "Comprobar de nuevo", ready: "Whisper y FFmpeg ya están instalados.", unavailable: "Este entorno no permite instalar dependencias automáticamente." }
     : { eyebrow: "AUDIO CHECK", title: "Dependencies ready for transcription", description: "Check the environment and enable transcription when everything is ready.", installed: "Installed", missing: "Not installed", install: "Install dependencies", installing: "Installing…", refresh: "Check again", ready: "Whisper and FFmpeg are already installed.", unavailable: "This environment cannot install dependencies automatically." };
 
   const audioReady = selectedTool?.operation_id !== "audio_to_text" || audioDependencyState?.ok === true;
   const videoCopy = language === "es"
-    ? { eyebrow: "COMPROBADOR DE VIDEO", title: "FFmpeg para convertir videos", description: "La conversión se ejecuta localmente. Puedes instalar FFmpeg desde aquí si hace falta.", installed: "Instalado", missing: "Falta instalar", install: "Instalar FFmpeg", installing: "Instalando…", refresh: "Comprobar de nuevo", ready: "FFmpeg está listo para convertir.", unavailable: "Este entorno no permite instalar FFmpeg automáticamente." }
-    : { eyebrow: "VIDEO CHECK", title: "FFmpeg for video conversion", description: "Conversion runs locally. Install FFmpeg here if it is missing.", installed: "Installed", missing: "Not installed", install: "Install FFmpeg", installing: "Installing…", refresh: "Check again", ready: "FFmpeg is ready for conversion.", unavailable: "This environment cannot install FFmpeg automatically." };
-  const videoReady = selectedTool?.operation_id !== "convert_video" || videoDependencyState?.ok === true;
-  const videoDependencyPanel = selectedTool?.operation_id === "convert_video" && <section className="dependency-checker" aria-live="polite"><div className="dependency-heading"><div><p className="eyebrow">{videoCopy.eyebrow}</p><h3>{videoCopy.title}</h3><p>{videoCopy.description}</p></div>{videoDependencyState?.ok && <CircleCheck size={22} className="dependency-ready-icon" />}</div>{checkingVideoDependencies ? <div className="dependency-loading"><LoaderCircle size={16} className="spin" />{videoCopy.refresh}…</div> : <div className="dependency-list">{(videoDependencyState?.dependencies || [{ id: "ffmpeg" as const, installed: false, details: "", installable: true }]).map((dependency) => <div className={`dependency-row ${dependency.installed ? "installed" : "missing"}`} key={dependency.id}><span className="dependency-status">{dependency.installed ? <Check size={15} /> : <CircleAlert size={15} />}</span><span><strong>FFmpeg</strong><small>{dependency.installed ? videoCopy.installed : videoCopy.missing}</small></span></div>)}</div>}{videoDependencyState?.ok ? <p className="dependency-ready"><CircleCheck size={15} />{videoCopy.ready}</p> : <div className="dependency-actions">{videoDependencyState?.installable !== false ? <button className="primary-button" onClick={() => void installVideo()} disabled={installingVideoDependencies || checkingVideoDependencies}>{installingVideoDependencies ? <><LoaderCircle size={16} className="spin" />{videoCopy.installing}</> : <><Wrench size={16} />{videoCopy.install}</>}</button> : <p className="dependency-unavailable">{videoCopy.unavailable}</p>}<button className="secondary-button" onClick={() => void refreshVideoDependencies()} disabled={installingVideoDependencies || checkingVideoDependencies}><RotateCcw size={15} />{videoCopy.refresh}</button></div>}</section>;
+    ? { eyebrow: "COMPROBADOR DE VIDEO", title: "FFmpeg", description: "Puedes instalar FFmpeg desde aquí si hace falta.", installed: "Instalado", missing: "Falta instalar", install: "Instalar FFmpeg", installing: "Instalando…", refresh: "Comprobar de nuevo", ready: "FFmpeg está listo.", unavailable: "Este entorno no permite instalar FFmpeg automáticamente." }
+    : { eyebrow: "VIDEO CHECK", title: "FFmpeg", description: "Install FFmpeg here if it is missing.", installed: "Installed", missing: "Not installed", install: "Install FFmpeg", installing: "Installing…", refresh: "Check again", ready: "FFmpeg is ready.", unavailable: "This environment cannot install FFmpeg automatically." };
+  const videoReady = !requiresFFmpeg || videoDependencyState?.ok === true;
+  const videoDependencyPanel = requiresFFmpeg && <section className="dependency-checker" aria-live="polite"><div className="dependency-heading"><div><p className="eyebrow">{videoCopy.eyebrow}</p><h3>{videoCopy.title}</h3><p>{videoCopy.description}</p></div>{videoDependencyState?.ok && <CircleCheck size={22} className="dependency-ready-icon" />}</div>{checkingVideoDependencies ? <div className="dependency-loading"><LoaderCircle size={16} className="spin" />{videoCopy.refresh}…</div> : <div className="dependency-list">{(videoDependencyState?.dependencies || [{ id: "ffmpeg" as const, installed: false, details: "", installable: true }]).map((dependency) => <div className={`dependency-row ${dependency.installed ? "installed" : "missing"}`} key={dependency.id}><span className="dependency-status">{dependency.installed ? <Check size={15} /> : <CircleAlert size={15} />}</span><span><strong>FFmpeg</strong><small>{dependency.installed ? videoCopy.installed : videoCopy.missing}</small></span></div>)}</div>}{videoDependencyState?.ok ? <p className="dependency-ready"><CircleCheck size={15} />{videoCopy.ready}</p> : <div className="dependency-actions">{videoDependencyState?.installable !== false ? <button className="primary-button" onClick={() => void installVideo()} disabled={installingVideoDependencies || checkingVideoDependencies}>{installingVideoDependencies ? <><LoaderCircle size={16} className="spin" />{videoCopy.installing}</> : <><Wrench size={16} />{videoCopy.install}</>}</button> : <p className="dependency-unavailable">{videoCopy.unavailable}</p>}<button className="secondary-button" onClick={() => void refreshVideoDependencies()} disabled={installingVideoDependencies || checkingVideoDependencies}><RotateCcw size={15} />{videoCopy.refresh}</button></div>}</section>;
   const cropCopy = language === "es"
     ? { title: "Previsualización del recorte", description: "Arrastra el marco para moverlo, tira de la esquina para cambiar su tamaño o dibuja una nueva selección sobre la imagen.", loading: "Cargando previsualización…", error: "No se pudo cargar la previsualización de esta imagen.", dimensions: "Tamaño original" }
     : { title: "Crop preview", description: "Drag the frame to move it, pull the corner to resize it, or draw a new selection over the image.", loading: "Loading preview…", error: "This image preview could not be loaded.", dimensions: "Original size" };
@@ -870,15 +1063,17 @@ function App() {
     <main className={`app-shell ${dragging ? "is-dragging" : ""} ${expandsDropZone ? "expanded-drop-workspace" : ""} ${mode === "directed" && stage === "dashboard" && !selectedTool ? "guided-tools-workspace" : ""}`}>
       {introVisible && <div className={`intro-screen ${introLeaving ? "is-leaving" : ""}`} role="status" aria-live="polite" aria-label={language === "es" ? "Cargando Everend Utensils" : "Loading Everend Utensils"}>
         <div className="intro-content">
-          <div className="intro-orbit"><div className="intro-logo"><img src="/everend-utensils.ico" alt="" /></div></div>
+          <div className="intro-orbit"><div className="intro-logo"><img src="/everend-utensils.svg" alt="" /></div></div>
           <p className="intro-brand">EVEREND UTENSILS</p>
           <p className="intro-message">{language === "es" ? "Preparando tu espacio de trabajo" : "Preparing your workspace"}</p>
           <div className="intro-progress" aria-hidden="true"><span /></div>
         </div>
       </div>}
-      <header className="topbar"><button className="brand-lockup" onClick={() => { setSettingsOpen(false); setBrandMenuOpen(true); }} aria-label={brandMenuCopy[language].title} aria-haspopup="dialog" aria-expanded={brandMenuOpen}><span className="brand-mark"><img src="/everend-utensils.ico" alt="" /></span><span><span className="eyebrow">EVEREND</span><span className="brand-name">Utensils</span></span></button><div className="topbar-actions"><div className="mode-toolbar" aria-label={t("workMode")}><button className={mode === "automatic" ? "active" : ""} onClick={() => chooseMode("automatic")}><Sparkles size={17} />{t("automatic")}</button><button className={mode === "directed" ? "active" : ""} onClick={() => chooseMode("directed")}><Wrench size={17} />{t("directed")}</button></div><div className="connection-state"><span className={`status-dot ${engineState === "online" ? "online" : "offline"}`} />{engineState === "connecting" ? t("connecting") : engineState === "online" ? t("online") : t("offline")}</div><button className="settings-button" onClick={() => { setBrandMenuOpen(false); setSettingsTab("general"); setSettingsOpen(true); }} aria-label={t("settings")} aria-haspopup="dialog" aria-expanded={settingsOpen}><Settings2 size={17} /><span>{t("settings")}</span></button></div></header>
+      <header className="topbar"><button className="brand-lockup" onClick={() => { setSettingsOpen(false); setBrandMenuOpen(true); }} aria-label={brandMenuCopy[language].title} aria-haspopup="dialog" aria-expanded={brandMenuOpen}><span className="brand-mark"><img src="/everend-utensils.svg" alt="" /></span><span><span className="eyebrow">EVEREND</span><span className="brand-name">Utensils</span></span></button><div className="topbar-actions"><div className="mode-toolbar" aria-label={t("workMode")}><button className={mode === "automatic" ? "active" : ""} onClick={() => chooseMode("automatic")}><Sparkles size={17} />{t("automatic")}</button><button className={mode === "directed" ? "active" : ""} onClick={() => chooseMode("directed")}><Wrench size={17} />{t("directed")}</button></div><div className="connection-state"><span className={`status-dot ${engineState === "online" ? "online" : "offline"}`} />{engineState === "connecting" ? t("connecting") : engineState === "online" ? t("online") : t("offline")}</div><button className="settings-button" onClick={() => { setBrandMenuOpen(false); setSettingsTab("general"); setSettingsOpen(true); }} aria-label={t("settings")} aria-haspopup="dialog" aria-expanded={settingsOpen}><Settings2 size={17} /><span>{t("settings")}</span></button></div></header>
       <div className="app-body">
-      {error && <div className="error-banner"><CircleAlert size={18} /><span>{error}</span><button onClick={() => setError(null)}>{t("dismiss")}</button></div>}
+      {error && <div className="error-banner" role="alert"><CircleAlert size={18} /><span>{error}</span><button onClick={() => setError(null)}>{t("dismiss")}</button></div>}
+
+      {notice && <div className="notice-banner" role="status"><CircleAlert size={17} aria-hidden="true" /><span>{notice}</span><button onClick={() => setNotice(null)}>{t("dismiss")}</button></div>}
 
       {brandMenuOpen && <div className="settings-backdrop" role="presentation" onMouseDown={() => setBrandMenuOpen(false)}><section className="brand-menu-modal" role="dialog" aria-modal="true" aria-labelledby="brand-menu-title" onMouseDown={(event) => event.stopPropagation()}><div className="settings-header brand-menu-header"><div><p className="eyebrow">{brandMenuCopy[language].eyebrow}</p><h2 id="brand-menu-title">{brandMenuCopy[language].title}</h2><p>{brandMenuCopy[language].description}</p></div><button className="settings-close" onClick={() => setBrandMenuOpen(false)} aria-label={t("close")}><X size={18} /></button></div><div className="brand-menu-links"><a className="brand-menu-link" href={repositoryUrl} target="_blank" rel="noreferrer" onClick={(event) => void handleExternalLink(event, repositoryUrl)}><span className="brand-link-icon github-icon"><Github size={21} /></span><span><strong>{brandMenuCopy[language].repository}</strong><small>{brandMenuCopy[language].repositoryDescription}</small></span><ExternalLink size={16} /></a><a className="brand-menu-link donation-link" href={donationUrl} target="_blank" rel="noreferrer" onClick={(event) => void handleExternalLink(event, donationUrl)}><span className="brand-link-icon donation-icon"><Heart size={21} /></span><span><strong>{brandMenuCopy[language].donate}</strong><small>{brandMenuCopy[language].donateDescription}</small></span><ExternalLink size={16} /></a></div><p className="license-notice">GNU AGPL v3 · {language === "es" ? "Sin garantia. El codigo fuente completo esta disponible en el repositorio." : "No warranty. Complete source code is available in the repository."}</p></section></div>}
 
@@ -887,15 +1082,15 @@ function App() {
       {stage === "dashboard" && engineState === "offline" && <section className="engine-error-card"><CircleAlert size={30} /><div><p className="eyebrow">{t("engineUnavailableEyebrow")}</p><h2>{t("engineUnavailableTitle")}</h2><p>{t("engineUnavailableDescription")}</p>{diagnostics && <dl className="diagnostic-list"><div><dt>{t("catalog")}</dt><dd>{diagnostics.catalogCount} {t("tools")} · {t("audio")} {diagnostics.audioAvailable ? t("available") : t("unavailable")}</dd></div><div><dt>{t("bridge")}</dt><dd>{diagnostics.bridgeReady ? t("responded") : t("notConfirmed")}</dd></div><div><dt>{t("python")}</dt><dd title={diagnostics.pythonExecutable}>{diagnostics.pythonExecutable}</dd></div></dl>}</div><button className="primary-button" onClick={() => void loadTools()} disabled={loading}><RotateCcw size={17} />{t("retry")}</button></section>}
 
   {stage === "dashboard" && engineState === "online" && mode === "directed" && !selectedTool && <section className="workspace-card directed-tools-card"><div className="section-heading"><div><p className="eyebrow">{t("stepOne")}</p><h2>{t("chooseTool")}</h2></div><span className="tool-count">{toolCountLabel(tools.length)}</span></div><div className="guided-tools-scroll"><div className="tool-tabs" role="tablist" aria-label={t("fileTypes")}>{guidedCategories.map((category) => <button className={`tool-tab ${activeDirectedCategory === category ? "active" : ""}`} id={`tool-tab-${category}`} key={category} role="tab" aria-selected={activeDirectedCategory === category} aria-controls={`tool-panel-${activeDirectedCategory}`} onClick={() => setDirectedCategory(category)}>{categoryLabel(category)}</button>)}</div>{(() => { const categoryTools = guidedCatalog.filter((tool) => tool.category === activeDirectedCategory); const editors = categoryTools.filter((tool) => tool.execution_mode === "editor"); const tools = categoryTools.filter((tool) => tool.execution_mode !== "editor"); return <div className="guided-tool-groups" id={`tool-panel-${activeDirectedCategory}`} role="tabpanel" aria-labelledby={`tool-tab-${activeDirectedCategory}`}>{editors.length > 0 && <section className="guided-tool-group editor-group" aria-labelledby="guided-editors-heading"><div className="guided-tool-group-heading" id="guided-editors-heading"><span className="guided-tool-group-icon"><PenLine size={15} /></span><span><strong>{t("editors")}</strong><small>{toolCountLabel(editors.length)}</small></span></div><div className="tab-panel">{renderGuidedToolRows(editors)}</div></section>}{tools.length > 0 && <section className="guided-tool-group tools-group" aria-labelledby="guided-tools-heading"><div className="guided-tool-group-heading" id="guided-tools-heading"><span className="guided-tool-group-icon"><Layers3 size={15} /></span><span><strong>{t("tools")}</strong><small>{toolCountLabel(tools.length)}</small></span></div><div className="tab-panel">{renderGuidedToolRows(tools)}</div></section>}</div>; })()}</div></section>}
-      {stage === "dashboard" && engineState === "online" && (mode === "automatic" || selectedTool) && <section className={`drop-card ${dragging ? "drag-active" : ""}`}><div className="drop-icon"><FolderOpen size={27} /></div><h2>{selectedTool ? `${t("filesFor")} ${toolCopy(selectedTool).label}` : t("dragFiles")}</h2><p>{selectedTool ? `${selectedTool.extensions.join(", ")} · ${selectedTool.min_files}${selectedTool.max_files ? `–${selectedTool.max_files}` : "+"} ${selectedTool.min_files === 1 && selectedTool.max_files === 1 ? t("fileSingular") : t("filePlural")}` : t("selectFilesHint")}</p><button className="primary-button" onClick={() => void pickFiles()} disabled={loading || engineState !== "online"}><FileInput size={18} />{selectedTool?.operation_id === "pdf_editor" ? (language === "es" ? "Elegir otro PDF" : "Choose another PDF") : t("selectFiles")}</button><div className="drop-hint"><Settings2 size={15} /> {t("dropHint")}</div>{selectedTool?.operation_id === "pdf_editor" && selectedFiles.length > 0 && <button className="secondary-button" onClick={() => void acceptForTool(selectedTool, selectedFiles)} disabled={loading}><FileText size={16} />{language === "es" ? `Abrir ${fileName(selectedFiles[0])}` : `Open ${fileName(selectedFiles[0])}`}</button>}{!selectedTool && youtubeTool && <form className="youtube-quick-action" onSubmit={(event) => { event.preventDefault(); startYoutubeFromAutomatic(); }}><div className="youtube-quick-heading"><ExternalLink size={15} /><span><strong>{language === "es" ? "¿Tienes un enlace de video?" : "Have a video link?"}</strong><small>{language === "es" ? "Pega aquí una URL compatible para descargarlo." : "Paste a supported URL here to download it."}</small></span></div><div className="youtube-quick-controls"><input type="url" value={youtubeUrl} onChange={(event) => setYoutubeUrl(event.target.value)} placeholder="https://…" aria-label={getParameterLabel("url", language)} /><button className="secondary-button" type="submit" disabled={loading || !youtubeUrl.trim()}>{language === "es" ? "Usar URL" : "Use URL"}</button></div></form>}{!selectedTool && recentTools.length > 0 && <section className="recent-tools-panel" aria-label={language === "es" ? "Herramientas recientes" : "Recent tools"}><div className="recent-tools-heading"><span className="settings-icon"><RotateCcw size={16} /></span><span><strong>{language === "es" ? "Herramientas recientes" : "Recent tools"}</strong><small>{language === "es" ? "Acceso rápido a las que usaste últimamente." : "Quick access to tools you used recently."}</small></span></div><div className="recent-tools-list">{recentTools.map((tool) => <button className="recent-tool-button" key={tool.operation_id} onClick={() => chooseRecentTool(tool)}><span className="tool-symbol">{tool.execution_mode === "editor" ? <PenLine size={16} /> : <Layers3 size={16} />}</span><span>{toolCopy(tool).label}</span><ArrowRight size={15} /></button>)}</div></section>}{selectedTool?.operation_id === "pdf_editor" && <section className="recent-tools-panel saved-pdf-drafts" aria-label={language === "es" ? "Progreso PDF guardado" : "Saved PDF progress"}><div className="recent-tools-heading"><span className="settings-icon"><FileText size={16} /></span><span><strong>{language === "es" ? "PDF con progreso guardado" : "PDFs with saved progress"}</strong><small>{language === "es" ? "Continúa donde lo dejaste." : "Continue where you left off."}</small></span></div>{savedPdfDrafts.length ? <div className="recent-tools-list">{savedPdfDrafts.map((draft) => <button className="recent-tool-button saved-pdf-draft-button" key={`${draft.path}:${draft.fingerprint}`} onClick={() => void acceptForTool(selectedTool, [draft.path])} disabled={loading}><span className="tool-symbol"><FileText size={16} /></span><span><strong>{fileName(draft.path)}</strong><small>{draft.savedAt ? new Date(draft.savedAt).toLocaleString(language) : (language === "es" ? "Guardado localmente" : "Saved locally")}</small></span><ArrowRight size={15} /></button>)}</div> : <p className="recent-tools-empty">{language === "es" ? "Aún no tienes progreso PDF guardado. Abre un archivo y guárdalo con Ctrl+S." : "No saved PDF progress yet. Open a file and press Ctrl+S to save it."}</p>}</section>}</section>}
+      {stage === "dashboard" && engineState === "online" && (mode === "automatic" || selectedTool) && <section className={`drop-card ${dragging ? "drag-active" : ""}`}><div className="drop-icon"><FolderOpen size={27} /></div><h2>{selectedTool ? `${t("filesFor")} ${toolCopy(selectedTool).label}` : t("dragFiles")}</h2><p>{selectedTool ? `${selectedTool.extensions.join(", ")} · ${selectedTool.min_files}${selectedTool.max_files ? `–${selectedTool.max_files}` : "+"} ${selectedTool.min_files === 1 && selectedTool.max_files === 1 ? t("fileSingular") : t("filePlural")}` : t("selectFilesHint")}</p><button className="primary-button" onClick={() => void pickFiles()} disabled={loading || engineState !== "online"}><FileInput size={18} />{selectedTool?.operation_id === "pdf_editor" ? (language === "es" ? "Elegir otro PDF" : "Choose another PDF") : t("selectFiles")}</button>{selectedTool?.max_files !== 1 && <button className="secondary-button" onClick={() => void pickFolder()} disabled={loading}><FolderOpen size={16} />{copyBatch.chooseFolder}</button>}<div className="drop-hint"><Settings2 size={15} /> {t("dropHint")}</div>{selectedTool?.operation_id === "pdf_editor" && selectedFiles.length > 0 && <button className="secondary-button" onClick={() => void acceptForTool(selectedTool, selectedFiles)} disabled={loading}><FileText size={16} />{language === "es" ? `Abrir ${fileName(selectedFiles[0])}` : `Open ${fileName(selectedFiles[0])}`}</button>}{!selectedTool && youtubeTool && <form className="youtube-quick-action" onSubmit={(event) => { event.preventDefault(); startYoutubeFromAutomatic(); }}><div className="youtube-quick-heading"><ExternalLink size={15} /><span><strong>{language === "es" ? "Descargar desde enlaces" : "Download from links"}</strong><small>{language === "es" ? "Pega tus enlaces juntos o uno tras otro." : "Paste links together or one at a time."}</small></span></div><div className="youtube-quick-controls"><VideoLinksField value={youtubeUrl} onChange={setYoutubeUrl} language={language} /><button className="secondary-button" type="submit" disabled={loading || !youtubeUrl.trim()}>{language === "es" ? "Configurar descarga" : "Set up download"}</button></div></form>}{!selectedTool && recentTools.length > 0 && <section className="recent-tools-panel" aria-label={language === "es" ? "Herramientas recientes" : "Recent tools"}><div className="recent-tools-heading"><span className="settings-icon"><RotateCcw size={16} /></span><span><strong>{language === "es" ? "Herramientas recientes" : "Recent tools"}</strong><small>{language === "es" ? "Acceso rápido a las que usaste últimamente." : "Quick access to tools you used recently."}</small></span></div><div className="recent-tools-list">{recentTools.map((tool) => <button className="recent-tool-button" key={tool.operation_id} onClick={() => chooseRecentTool(tool)}><span className="tool-symbol">{tool.execution_mode === "editor" ? <PenLine size={16} /> : <Layers3 size={16} />}</span><span>{toolCopy(tool).label}</span><ArrowRight size={15} /></button>)}</div></section>}{selectedTool?.operation_id === "pdf_editor" && <section className="recent-tools-panel saved-pdf-drafts" aria-label={language === "es" ? "Progreso PDF guardado" : "Saved PDF progress"}><div className="recent-tools-heading"><span className="settings-icon"><FileText size={16} /></span><span><strong>{language === "es" ? "PDF con progreso guardado" : "PDFs with saved progress"}</strong><small>{language === "es" ? "Continúa donde lo dejaste." : "Continue where you left off."}</small></span></div>{savedPdfDrafts.length ? <div className="recent-tools-list">{savedPdfDrafts.map((draft) => <button className="recent-tool-button saved-pdf-draft-button" key={`${draft.path}:${draft.fingerprint}`} onClick={() => void acceptForTool(selectedTool, [draft.path])} disabled={loading}><span className="tool-symbol"><FileText size={16} /></span><span><strong>{fileName(draft.path)}</strong><small>{draft.savedAt ? new Date(draft.savedAt).toLocaleString(language) : (language === "es" ? "Guardado localmente" : "Saved locally")}</small></span><ArrowRight size={15} /></button>)}</div> : <p className="recent-tools-empty">{language === "es" ? "Aún no tienes progreso PDF guardado. Abre un archivo y guárdalo con Ctrl+S." : "No saved PDF progress yet. Open a file and press Ctrl+S to save it."}</p>}</section>}</section>}
 
-      {stage === "tools" && <section className="workspace-card"><div className="section-heading"><div><p className="eyebrow">{t("stepTwo")}</p><h2>{t("compatibleTools")}</h2></div><span className="tool-count">{toolCountLabel(compatibleTools.length)}</span></div><div className="file-strip">{selectedFiles.map((path) => <span key={path}><FileText size={14} />{fileName(path)}</span>)}</div>{categories.length ? <div className="tool-grid">{categories.map((category) => <div className="category-group" key={category}><p className="category-label">{categoryLabel(category)}</p>{compatibleTools.filter((tool) => tool.category === category).map((tool) => { const copy = toolCopy(tool); return <button className="tool-row" key={tool.operation_id} onClick={() => chooseTool(tool)}><span className="tool-symbol"><Layers3 size={18} /></span><span><strong>{copy.label}</strong><small>{copy.description}</small></span><ArrowRight size={17} /></button>; })}</div>)}</div> : <div className="empty-state"><CircleAlert size={22} /><p>{t("noCompatible")}</p></div>}<div className="directed-next"><button className="secondary-button" onClick={resetFlow}><ArrowLeft size={16} />{t("changeFiles")}</button><span>{t("selectToolToContinue")}</span></div></section>}
+      {stage === "tools" && <section className="workspace-card"><div className="section-heading"><div><p className="eyebrow">{t("stepTwo")}</p><h2>{t("compatibleTools")}</h2></div><span className="tool-count">{toolCountLabel(compatibleTools.length)}</span></div>{fileList(true, false)}{categories.length ? <div className="tool-grid">{categories.map((category) => <div className="category-group" key={category}><p className="category-label">{categoryLabel(category)}</p>{compatibleTools.filter((tool) => tool.category === category).map((tool) => { const copy = toolCopy(tool); return <button className="tool-row" key={tool.operation_id} onClick={() => chooseTool(tool)}><span className="tool-symbol"><Layers3 size={18} /></span><span><strong>{copy.label}</strong><small>{copy.description}</small></span><ArrowRight size={17} /></button>; })}</div>)}</div> : groupByKind(selectedFiles, tools).some((group) => group.kind !== "other") ? <MixedFiles paths={selectedFiles} tools={tools} language={language} onChoose={changeFiles} /> : <div className="empty-state"><CircleAlert size={22} /><p>{t("noCompatible")}</p></div>}<div className="directed-next"><button className="secondary-button" onClick={resetFlow}><ArrowLeft size={16} />{t("changeFiles")}</button><span>{t("selectToolToContinue")}</span></div></section>}
 
-      {stage === "config" && selectedTool && <section className="workspace-card config-card"><div className="section-heading"><div><p className="eyebrow">{t("stepThree")} · {toolCopy(selectedTool).category}</p><h2>{toolCopy(selectedTool).label}</h2><p className="section-description">{toolCopy(selectedTool).description}</p></div><span className="tool-symbol large-symbol"><Settings2 size={20} /></span></div><div className="file-strip">{selectedFiles.map((path) => <span key={path}><FileText size={14} />{fileName(path)}</span>)}</div>{selectedTool.operation_id === "crop_image" && <section className="crop-editor" aria-live="polite"><div className="crop-editor-heading"><div><p className="eyebrow">{cropCopy.title}</p><p className="crop-editor-description">{cropCopy.description}</p></div>{cropPreview && <span className="crop-original-size">{cropCopy.dimensions} · {cropPreview.width} × {cropPreview.height}px</span>}</div>{cropPreviewLoading && <div className="crop-preview-status"><LoaderCircle size={16} className="spin" />{cropCopy.loading}</div>}{!cropPreviewLoading && cropPreviewError && <div className="crop-preview-status crop-preview-status-error"><CircleAlert size={16} /><span><strong>{cropCopy.error}</strong><small>{cropPreviewError}</small></span></div>}{cropPreview && <CropPreview preview={cropPreview} crop={cropRect} language={language} onCropChange={(next) => setParameters((current) => ({ ...current, ...next }))} />}{cropPreview && <p className="crop-selection-readout">X {Math.round(cropRect.x)} · Y {Math.round(cropRect.y)} · {Math.round(cropRect.width)} × {Math.round(cropRect.height)} px</p>}</section>}{videoDependencyPanel}{selectedTool.operation_id === "audio_to_text" && <section className="dependency-checker" aria-live="polite"><div className="dependency-heading"><div><p className="eyebrow">{audioCopy.eyebrow}</p><h3>{audioCopy.title}</h3><p>{audioCopy.description}</p></div>{audioDependencyState?.ok && <CircleCheck size={22} className="dependency-ready-icon" />}</div>{checkingAudioDependencies ? <div className="dependency-loading"><LoaderCircle size={16} className="spin" />{audioCopy.refresh}…</div> : <div className="dependency-list">{(audioDependencyState?.dependencies || [{ id: "whisper", installed: false, details: "", installable: true }, { id: "ffmpeg", installed: false, details: "", installable: true }]).map((dependency) => <div className={`dependency-row ${dependency.installed ? "installed" : "missing"}`} key={dependency.id}><span className="dependency-status">{dependency.installed ? <Check size={15} /> : <CircleAlert size={15} />}</span><span><strong>{dependency.id === "whisper" ? "Whisper" : "FFmpeg"}</strong><small>{dependency.installed ? audioCopy.installed : audioCopy.missing}</small></span></div>)}</div>}{audioDependencyState?.ok ? <p className="dependency-ready"><CircleCheck size={15} />{audioCopy.ready}</p> : <div className="dependency-actions">{audioDependencyState?.installable !== false ? <button className="primary-button" onClick={() => void installAudio()} disabled={installingAudioDependencies || checkingAudioDependencies}>{installingAudioDependencies ? <><LoaderCircle size={16} className="spin" />{audioCopy.installing}</> : <><Wrench size={16} />{audioCopy.install}</>}</button> : <p className="dependency-unavailable">{audioCopy.unavailable}</p>}<button className="secondary-button" onClick={() => void refreshAudioDependencies()} disabled={installingAudioDependencies || checkingAudioDependencies}><RotateCcw size={15} />{audioCopy.refresh}</button></div>}</section>}{selectedTool.operation_id !== "audio_to_text" && (toolCopy(selectedTool).dependency || selectedTool.dependency_hint) && <p className="inline-hint"><CircleAlert size={15} /> {toolCopy(selectedTool).dependency || selectedTool.dependency_hint}</p>}<div className="config-form">{selectedTool.parameters.length ? selectedTool.parameters.map((name) => <label key={name}><span>{getParameterLabel(name, language)}</span>{renderParameter(name)}</label>) : <div className="no-params"><Check size={18} /> {t("noConfig")}</div>}</div><div className="directed-next"><button className="secondary-button" onClick={() => setStage(mode === "automatic" ? "tools" : "dashboard")}><ArrowLeft size={16} />{t("back")}</button><button className="primary-button" onClick={() => void runOperation()} disabled={running || engineState !== "online" || !audioReady || !videoReady}><Play size={17} />{t("execute")}</button></div></section>}
+      {stage === "config" && selectedTool && <section className="workspace-card config-card"><div className="section-heading"><div><p className="eyebrow">{t("stepThree")} · {toolCopy(selectedTool).category}</p><h2>{toolCopy(selectedTool).label}</h2><p className="section-description">{toolCopy(selectedTool).description}</p></div><span className="tool-symbol large-symbol"><Settings2 size={20} /></span></div>{selectedFiles.length > 0 && <p className="batch-plan" aria-live="polite"><Layers3 size={16} aria-hidden="true" />{missingFiles ? copyBatch.needMore(selectedTool.min_files) : copyBatch.plan(plan, selectedFiles.length)}</p>}{fileList(selectedTool.max_files === null, plan === "combine")}{selectedTool.operation_id === "crop_image" && <section className="crop-editor" aria-live="polite"><div className="crop-editor-heading"><div><p className="eyebrow">{cropCopy.title}</p><p className="crop-editor-description">{cropCopy.description}</p></div>{cropPreview && <span className="crop-original-size">{cropCopy.dimensions} · {cropPreview.width} × {cropPreview.height}px</span>}</div>{cropPreviewLoading && <div className="crop-preview-status"><LoaderCircle size={16} className="spin" />{cropCopy.loading}</div>}{!cropPreviewLoading && cropPreviewError && <div className="crop-preview-status crop-preview-status-error"><CircleAlert size={16} /><span><strong>{cropCopy.error}</strong><small>{cropPreviewError}</small></span></div>}{cropPreview && <CropPreview preview={cropPreview} crop={cropRect} language={language} onCropChange={(next) => setParameters((current) => ({ ...current, ...next }))} />}{cropPreview && <p className="crop-selection-readout">X {Math.round(cropRect.x)} · Y {Math.round(cropRect.y)} · {Math.round(cropRect.width)} × {Math.round(cropRect.height)} px</p>}</section>}{selectedTool.operation_id === "audio_to_text" && <section className="dependency-checker" aria-live="polite"><div className="dependency-heading"><div><p className="eyebrow">{audioCopy.eyebrow}</p><h3>{audioCopy.title}</h3><p>{audioCopy.description}</p></div>{audioDependencyState?.ok && <CircleCheck size={22} className="dependency-ready-icon" />}</div>{checkingAudioDependencies ? <div className="dependency-loading"><LoaderCircle size={16} className="spin" />{audioCopy.refresh}…</div> : <div className="dependency-list">{(audioDependencyState?.dependencies || [{ id: "whisper", installed: false, details: "", installable: true }, { id: "ffmpeg", installed: false, details: "", installable: true }]).map((dependency) => <div className={`dependency-row ${dependency.installed ? "installed" : "missing"}`} key={dependency.id}><span className="dependency-status">{dependency.installed ? <Check size={15} /> : <CircleAlert size={15} />}</span><span><strong>{dependency.id === "whisper" ? "Whisper" : "FFmpeg"}</strong><small>{dependency.installed ? audioCopy.installed : audioCopy.missing}</small></span></div>)}</div>}{audioDependencyState?.ok ? <p className="dependency-ready"><CircleCheck size={15} />{audioCopy.ready}</p> : <div className="dependency-actions">{audioDependencyState?.installable !== false ? <button className="primary-button" onClick={() => void installAudio()} disabled={installingAudioDependencies || checkingAudioDependencies}>{installingAudioDependencies ? <><LoaderCircle size={16} className="spin" />{audioCopy.installing}</> : <><Wrench size={16} />{audioCopy.install}</>}</button> : <p className="dependency-unavailable">{audioCopy.unavailable}</p>}<button className="secondary-button" onClick={() => void refreshAudioDependencies()} disabled={installingAudioDependencies || checkingAudioDependencies}><RotateCcw size={15} />{audioCopy.refresh}</button></div>}</section>}{selectedTool.operation_id !== "audio_to_text" && (toolCopy(selectedTool).dependency || selectedTool.dependency_hint) && <p className="inline-hint"><CircleAlert size={15} /> {toolCopy(selectedTool).dependency || selectedTool.dependency_hint}</p>}<div className="config-form">{visibleParameters.length ? visibleParameters.map((name) => isBatchParameter(name) ? <BatchParameter key={name} name={name} value={parameters[name]} language={language} onChange={(value) => updateParameter(name, value)} /> : <label key={name} className={name === "url" ? "video-links-label" : undefined}><span>{name === "url" ? (language === "es" ? "Enlaces de video" : "Video links") : getParameterLabel(selectedTool.operation_id === "youtube_download" && name === "format" ? "container" : name, language)}</span>{renderParameter(name)}</label>) : <div className="no-params"><Check size={18} /> {t("noConfig")}</div>}</div>{videoDependencyPanel}<div className="directed-next"><button className="secondary-button" onClick={goBackFromConfig}><ArrowLeft size={16} />{t("back")}</button><button className="primary-button" onClick={() => void runOperation()} disabled={running || loading || engineState !== "online" || !audioReady || !videoReady || missingFiles || invalidRanges}><Play size={17} />{t("execute")}</button></div></section>}
 
-      {stage === "processing" && <section className="workspace-card processing-card"><div className="processing-icon"><LoaderCircle size={28} className="spin" /></div><p className="eyebrow accent">{t("processing")}</p><h2>{selectedTool ? toolCopy(selectedTool).label : t("processing")}</h2><p className="hero-copy">{t("engineWorking")}</p><button className="secondary-button console-toggle" onClick={() => setConsoleVisible((visible) => !visible)}><Terminal size={15} />{consoleVisible ? t("hideConsole") : t("showConsole")}</button>{consoleVisible && <pre className="process-console" aria-live="polite">{consoleLines.length ? consoleLines.join("\n") : t("waitingProcess")}</pre>}<div className="progress-track"><span style={{ width: `${progress}%` }} /></div><div className="progress-meta"><span>{progress}% {t("completedPercent")}</span><button className="secondary-button danger-button" onClick={() => void cancelRunningOperation()} disabled={!running || cancelRequested}>{cancelRequested ? <LoaderCircle size={14} className="spin" /> : <Square size={14} />}{cancelRequested ? (language === "es" ? "Cancelando…" : "Cancelling…") : t("cancel")}</button></div></section>}
+      {stage === "processing" && <section className="workspace-card processing-card"><div className="processing-icon"><LoaderCircle size={28} className="spin" /></div><p className="eyebrow accent">{t("processing")}</p><h2>{selectedTool ? toolCopy(selectedTool).label : t("processing")}</h2><p className="hero-copy">{t("engineWorking")}</p><button className="secondary-button console-toggle" onClick={() => setConsoleVisible((visible) => !visible)}><Terminal size={15} />{consoleVisible ? t("hideConsole") : t("showConsole")}</button>{consoleVisible && <pre className="process-console" aria-live="polite">{consoleLines.length ? consoleLines.join("\n") : t("waitingProcess")}</pre>}{batchItems.length > 1 && <BatchProgress items={batchItems} language={language} />}<div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}><span style={{ width: `${progress}%` }} /></div><div className="progress-meta"><span>{progress}% {t("completedPercent")}</span><button className="secondary-button danger-button" onClick={() => void cancelRunningOperation()} disabled={!running || cancelRequested}>{cancelRequested ? <LoaderCircle size={14} className="spin" /> : <Square size={14} />}{cancelRequested ? (language === "es" ? "Cancelando…" : "Cancelling…") : t("cancel")}</button></div></section>}
 
-      {stage === "results" && <section className="workspace-card results-card"><div className="processing-icon success-icon"><CircleCheck size={28} /></div><p className="eyebrow accent">{t("processCompleted")}</p><h2>{t("filesReady")}</h2><p className="hero-copy">{outputs.length} {t("resultsGenerated")} {selectedTool ? toolCopy(selectedTool).label : ""}.</p><div className="output-list">{outputs.map((path) => <div key={path} className="output-row"><button type="button" className="output-file-main" onClick={() => void openOutput(path)} title={t("openFile")}><FileText size={18} /><span>{fileName(path)}<small>{path}</small></span></button><div className="output-actions"><button type="button" className="output-action" onClick={() => void openOutputFolder(path)} title={t("openFolder")} aria-label={`${t("openFolder")}: ${fileName(path)}`}><FolderOpen size={17} /></button><button type="button" className="output-action" onClick={() => void openOutput(path)} title={t("openFile")} aria-label={`${t("openFile")}: ${fileName(path)}`}><ExternalLink size={16} /></button></div></div>)}</div><div className="directed-next"><button className="secondary-button" onClick={resetFlow}><RotateCcw size={16} />{t("processMore")}</button>{outputs[0] && <button className="primary-button" onClick={() => void openOutputFolder(outputs[0])}><FolderOpen size={17} />{t("openFolder")}</button>}</div></section>}
+      {stage === "results" && <section className="workspace-card results-card"><div className="processing-icon success-icon"><CircleCheck size={28} /></div><p className="eyebrow accent">{t("processCompleted")}</p><h2>{t("filesReady")}</h2><p className="hero-copy">{outputs.length} {t("resultsGenerated")} {selectedTool ? toolCopy(selectedTool).label : ""}.</p>{downloadErrors.length > 0 && <details className="download-errors"><summary>{language === "es" ? `Enlaces con error (${downloadErrors.length})` : `Links that failed (${downloadErrors.length})`}</summary><ul>{downloadErrors.map(({ url, message }) => <li key={url}><strong>{url}</strong><br />{message}</li>)}</ul></details>}{batchItems.length > 1 ? <BatchResults items={batchItems} language={language} renderOutput={renderOutput} /> : <div className="output-list">{outputs.map(renderOutput)}</div>}<div className="directed-next"><button className="secondary-button" onClick={resetFlow}><RotateCcw size={16} />{t("processMore")}</button>{batchItems.length > 1 && unfinished(batchItems).length > 0 && <button className="secondary-button" onClick={retryUnfinished}><RotateCcw size={16} />{copyBatch.retry(unfinished(batchItems).length)}</button>}{outputs[0] && <button className="primary-button" onClick={() => void openOutputFolder(outputs[0])}><FolderOpen size={17} />{t("openFolder")}</button>}</div></section>}
 
       </div>
       <footer className="footer-note"><LoaderCircle size={14} /> {engineState === "online" ? t("connectedFlow") : t("offlineFlow")}</footer>

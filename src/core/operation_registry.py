@@ -47,22 +47,23 @@ class OperationRegistry:
             "youtube_download",
             "Descargar video",
             "Video",
-            "Descarga un video individual desde un proveedor compatible con yt-dlp en MP4 o WebM.",
+            "Descarga videos o guarda solo su audio desde enlaces compatibles con yt-dlp.",
             frozenset(),
             0,
             0,
-            ("url", "quality", "format"),
+            ("url", "format", "quality"),
             "yt-dlp se instalará automáticamente si falta. Usa esta herramienta solo con contenido cuya descarga esté autorizada.",
         ),
         OperationDefinition(
             "convert_video",
             "Convertir video",
             "Video",
-            "Convierte a MP4, MOV, MKV, WebM o AVI; usa ProRes 422 en MOV para facilitar la edición.",
+            "Convierte un video a otro formato, extrae su audio o prepara un MOV con ProRes 422 para editar.",
             VIDEO,
             1,
             None,
             ("container", "profile"),
+            batch_mode="each",
         ),
         OperationDefinition(
             "pdf_editor",
@@ -76,22 +77,25 @@ class OperationRegistry:
             "",
             "editor",
         ),
-        OperationDefinition("merge_pdfs", "Fusionar PDFs", "PDF", "Une varios PDF en un solo archivo.", PDF, 2, None),
-        OperationDefinition("split_pdf", "Dividir PDF", "PDF", "Crea un archivo por página o por grupo de páginas.", PDF, 1, 1, ("pages_per_file",)),
-        OperationDefinition("compress_pdf", "Comprimir PDF", "PDF", "Reduce el contenido comprimible del PDF.", PDF),
-        OperationDefinition("extract_text", "Extraer texto", "PDF", "Guarda el texto del PDF en un archivo TXT.", PDF),
-        OperationDefinition("extract_images", "Extraer imágenes", "PDF", "Extrae las imágenes incrustadas en el PDF.", PDF),
-        OperationDefinition("add_watermark", "Añadir marca de agua", "PDF", "Añade un texto diagonal a todas las páginas.", PDF, 1, 1, ("watermark_text",)),
+        OperationDefinition("merge_pdfs", "Fusionar PDFs", "PDF", "Une varios PDF en un solo archivo, en el orden indicado.", PDF, 2, None, batch_mode="combine"),
+        OperationDefinition("split_pdf", "Dividir PDF", "PDF", "Separa cada PDF por grupos de páginas o por rangos concretos.", PDF, 1, None, ("pages_per_file", "page_ranges"), batch_mode="each"),
+        OperationDefinition("compress_pdf", "Comprimir PDF", "PDF", "Reduce el peso del PDF optimizando su estructura e imágenes.", PDF, 1, None, ("compression",), batch_mode="each"),
+        OperationDefinition("extract_text", "Extraer texto", "PDF", "Guarda el texto de cada PDF en un archivo TXT.", PDF, 1, None, batch_mode="each"),
+        OperationDefinition("extract_images", "Extraer imágenes", "PDF", "Extrae las imágenes incrustadas en uno o varios PDF.", PDF, 1, None, ("group_by_file", "skip_duplicates", "min_size"), batch_mode="each"),
+        OperationDefinition("add_watermark", "Añadir marca de agua", "PDF", "Añade un texto diagonal a todas las páginas.", PDF, 1, None, ("watermark_text",), batch_mode="each"),
         OperationDefinition(
             "pdf_to_word",
             "PDF a Word",
             "PDF",
             "Convierte texto seleccionable y diseño a un DOCX editable; los PDF escaneados requieren OCR.",
             PDF,
+            1,
+            None,
+            batch_mode="each",
         ),
-        OperationDefinition("pdf_to_images", "PDF a imágenes", "PDF", "Renderiza cada página del PDF como imagen.", PDF),
-        OperationDefinition("images_to_pdf", "Imágenes a PDF", "Imágenes", "Combina imágenes en un único PDF.", IMAGE, 1, None),
-        OperationDefinition("resize_image", "Redimensionar imagen", "Imágenes", "Cambia el tamaño de una imagen.", IMAGE, 1, 1, ("width", "height")),
+        OperationDefinition("pdf_to_images", "PDF a imágenes", "PDF", "Renderiza cada página del PDF como imagen.", PDF, 1, None, ("dpi", "group_by_file"), batch_mode="each"),
+        OperationDefinition("images_to_pdf", "Imágenes a PDF", "Imágenes", "Combina imágenes en un único PDF, en el orden indicado.", IMAGE, 1, None, batch_mode="combine"),
+        OperationDefinition("resize_image", "Redimensionar imagen", "Imágenes", "Ajusta las imágenes a un tamaño máximo sin deformarlas.", IMAGE, 1, None, ("width", "height"), batch_mode="each"),
         OperationDefinition(
             "enhance_image",
             "Mejorar imagen con IA",
@@ -99,13 +103,14 @@ class OperationRegistry:
             "Aumenta la resolución y recupera detalles con Real-ESRGAN.",
             IMAGE,
             1,
-            1,
+            None,
             ("scale", "tile_size"),
             "Descarga el runtime oficial de Real-ESRGAN en el primer uso.",
+            batch_mode="each",
         ),
-        OperationDefinition("compress_image", "Comprimir imagen", "Imágenes", "Guarda una copia con calidad configurable.", IMAGE, 1, 1, ("quality",)),
+        OperationDefinition("compress_image", "Comprimir imagen", "Imágenes", "Guarda una copia con calidad configurable.", IMAGE, 1, None, ("quality",), batch_mode="each"),
         OperationDefinition("crop_image", "Recortar imagen", "Imágenes", "Recorta una región rectangular.", IMAGE, 1, 1, ("x", "y", "width", "height")),
-        OperationDefinition("convert_format", "Convertir formato", "Imágenes", "Convierte la imagen a otro formato.", IMAGE, 1, 1, ("format",)),
+        OperationDefinition("convert_format", "Convertir formato", "Imágenes", "Convierte las imágenes a otro formato.", IMAGE, 1, None, ("format",), batch_mode="each"),
         OperationDefinition(
             "audio_to_text",
             "Transcribir audio",
@@ -113,8 +118,22 @@ class OperationRegistry:
             "Convierte una grabación a texto usando Whisper.",
             AUDIO,
             1,
-            1,
+            None,
             ("language",),
+            batch_mode="each",
+        ),
+        OperationDefinition(
+            "edit_pdf",
+            "Editar PDF con instrucciones",
+            "PDF",
+            "Aplica una lista ordenada de ediciones a una copia del PDF: reemplazar, añadir, resaltar o censurar texto, "
+            "insertar imágenes, rellenar formularios y organizar páginas.",
+            PDF,
+            1,
+            None,
+            ("edits",),
+            batch_mode="each",
+            agent_only=True,
         ),
     )
 
@@ -132,7 +151,7 @@ class OperationRegistry:
     @classmethod
     def compatible(cls, files: Iterable[Path]) -> List[OperationDefinition]:
         file_list = list(files)
-        return [definition for definition in cls._operations if definition.supports(file_list)]
+        return [definition for definition in cls._operations if not definition.agent_only and definition.supports(file_list)]
 
     @classmethod
     def categories(cls, files: Iterable[Path]) -> List[str]:

@@ -9,11 +9,12 @@ export type EditorMutation =
   | { type: "update-page"; id: string; changes: Partial<PdfPageDescriptor> }
   | { type: "duplicate-page"; id: string; newId: string }
   | { type: "remove-pages"; ids: string[] }
+  | { type: "batch"; mutations: EditorMutation[] }
   | { type: "add-page"; page: PdfPageDescriptor; targetIndex?: number }
   | { type: "document-operations"; changes: Partial<PdfEditorDocument["document_operations"]> };
 
 export type HistoryAction =
-  | { type: "mutate"; mutation: EditorMutation }
+  | { type: "mutate"; mutation: EditorMutation; coalesce?: string }
   | { type: "undo" }
   | { type: "redo" }
   | { type: "reset"; document: PdfEditorDocument };
@@ -55,7 +56,11 @@ export function applyMutation(document: PdfEditorDocument, mutation: EditorMutat
       if (sourceIndex < 0) return document;
       const pages = [...document.pages];
       pages.splice(sourceIndex + 1, 0, { ...pages[sourceIndex], id: mutation.newId });
-      return { ...document, pages };
+      // Form fields stay out: the copied page already contains them and their names must be unique.
+      const copies = document.objects
+        .filter((item) => item.page_id === mutation.id && item.type !== "form_field")
+        .map((item) => ({ ...item, id: `${item.id}-${mutation.newId}`, page_id: mutation.newId }));
+      return { ...document, pages, objects: [...document.objects, ...copies] };
     }
     case "remove-pages": {
       if (document.pages.length <= mutation.ids.length) return document;
@@ -71,6 +76,8 @@ export function applyMutation(document: PdfEditorDocument, mutation: EditorMutat
       pages.splice(mutation.targetIndex ?? pages.length, 0, mutation.page);
       return { ...document, pages };
     }
+    case "batch":
+      return mutation.mutations.reduce(applyMutation, document);
     case "document-operations":
       return { ...document, document_operations: { ...document.document_operations, ...mutation.changes } };
   }
@@ -90,7 +97,8 @@ export function historyReducer(history: EditorHistory, action: HistoryAction): E
   if (action.type === "reset") return createHistory(action.document);
   const next = applyMutation(history.present, action.mutation);
   if (next === history.present) return history;
-  return { past: [...history.past.slice(-99), history.present], present: next, future: [] };
+  if (action.coalesce && action.coalesce === history.lastKey && history.past.length) return { ...history, present: next, future: [] };
+  return { past: [...history.past.slice(-99), history.present], present: next, future: [], lastKey: action.coalesce };
 }
 
 export function createObject(

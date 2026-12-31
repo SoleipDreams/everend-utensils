@@ -6,17 +6,21 @@ import base64
 import bisect
 import hashlib
 import html
+import io
+import math
 import os
+import re
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import TYPE_CHECKING, Any, Callable
 
 try:
     import pymupdf as fitz
 except ImportError:  # pragma: no cover - compatibility with older PyMuPDF
     import fitz  # type: ignore[no-redef]
 
-from ..core.models import CancellationToken
+if TYPE_CHECKING:
+    from ..core.models import CancellationToken
 
 
 ProgressCallback = Callable[[int], None]
@@ -46,6 +50,84 @@ def _rect(payload: dict[str, Any]) -> fitz.Rect:
 def _page_rect(page: fitz.Page, payload: dict[str, Any]) -> fitz.Rect:
     """Convert top-left display coordinates to the unrotated page space used by PyMuPDF."""
     return _rect(payload)
+
+
+def _union(bounds: list[dict[str, Any]]) -> fitz.Rect:
+    rects = [_rect({"bounds": item}) for item in bounds]
+    result = fitz.Rect(rects[0])
+    for rect in rects[1:]:
+        result |= rect
+    return result
+
+
+def _same_rect(left: fitz.Rect, right: fitz.Rect, tolerance: float = 0.75) -> bool:
+    return all(abs(a - b) <= tolerance for a, b in zip(left, right))
+
+
+def _run_styles(runs: Any) -> list[tuple[Any, ...]]:
+    """Flatten runs to one style per character so different splits compare equal."""
+    if not isinstance(runs, list):
+        return []
+    return [
+        (character, run.get("font_xref"), run.get("size"), run.get("color"), run.get("flags"))
+        for run in runs if isinstance(run, dict)
+        for character in str(run.get("text", ""))
+    ]
+
+
+def _run_baselines(runs: Any) -> list[float]:
+    """Baseline of every line, top to bottom. Superscripts belong to the line of the larger text."""
+    spans = sorted(
+        (float(run["origin"][1]), float(run.get("size") or 11))
+        for run in runs or [] if isinstance(run, dict) and run.get("origin") and str(run.get("text", "")).strip()
+    )
+    lines: list[tuple[float, float]] = []
+    for baseline, size in spans:
+        if lines and baseline - lines[-1][0] < 0.5 * max(size, lines[-1][1]):
+            if size > lines[-1][1]:
+                lines[-1] = (baseline, size)
+        else:
+            lines.append((baseline, size))
+    return [baseline for baseline, _ in lines]
+
+
+def _is_unchanged_edit(item: dict[str, Any]) -> bool:
+    """A selected paragraph or image that was never modified must keep its original rendering."""
+    payload = item.get("payload") or {}
+    item_type = item.get("type")
+    if item_type == "edit_image":
+        return payload.get("action", "move") == "move" and _same_rect(_rect(item), _rect({"bounds": payload["original_bounds"]}))
+    if item_type not in {"edit_text", "replace_text"} or "original_text" not in payload:
+        return False
+    if payload.get("text") != payload.get("original_text"):
+        return False
+    if "original_runs" not in payload:
+        return True
+    original_bounds = payload.get("original_bounds")
+    # A wider or taller box alone does not justify writing the text again.
+    moved = bool(original_bounds) and abs(_rect(item).tl - _union(original_bounds).tl) > 0.75
+    return not moved and _run_styles(payload.get("runs")) == _run_styles(payload.get("original_runs"))
+
+
+def _fallback_font_path(bold: bool = False, italic: bool = False) -> Path | None:
+    windows_font = "arialbi.ttf" if bold and italic else "arialbd.ttf" if bold else "ariali.ttf" if italic else "arial.ttf"
+    linux_font = "DejaVuSans-BoldOblique.ttf" if bold and italic else "DejaVuSans-Bold.ttf" if bold else "DejaVuSans-Oblique.ttf" if italic else "DejaVuSans.ttf"
+    candidates = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / windows_font, Path("/usr/share/fonts/truetype/dejavu") / linux_font]
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def _standard_font(name: str) -> fitz.Font | None:
+    """Built-in equivalent of a standard PDF font, which documents usually reference without embedding it.
+
+    Every viewer already draws these fonts with its own copy, so using one is not a substitution.
+    """
+    plain = re.sub(r"^[A-Z]{6}\+", "", name).lower().replace(" ", "")
+    match = re.fullmatch(r"(helvetica|arial(?:mt)?|times(?:-roman|newroman(?:ps)?(?:mt)?)?|courier(?:new(?:ps)?(?:mt)?)?)[-,]?(bold)?(italic|oblique)?(?:mt)?", plain)
+    if not match:
+        return None
+    family = {"h": ("helv", "hebo", "heit", "hebi"), "a": ("helv", "hebo", "heit", "hebi"),
+              "t": ("tiro", "tibo", "tiit", "tibi"), "c": ("cour", "cobo", "coit", "cobi")}[plain[0]]
+    return fitz.Font(family[int(bool(match[2])) + 2 * int(bool(match[3]))])
 
 
 def _open_pdf(path: Path, password: str = "") -> fitz.Document:
@@ -243,7 +325,8 @@ class PDFEditorProcessor:
                             x0, y0, x1, y1 = span["bbox"]
                             text_blocks.append(
                                 {
-                                    "text": text,
+                                    # Some fonts map the space glyph to a no-break space, which neither wraps nor matches a search.
+                                    "text": text.replace("\u00a0", " "),
                                     "bounds": {"x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0},
                                     "font": span.get("font", "Helvetica"),
                                     "font_xref": matching_font_xref(str(span.get("font", "")), text),
@@ -363,6 +446,9 @@ class PDFEditorProcessor:
         progress_callback: ProgressCallback | None = None,
         cancellation_token: CancellationToken | None = None,
     ) -> dict[str, Any]:
+        # Imported here because src.core loads this module through its operation service.
+        from ..core.models import CancellationToken
+
         token = cancellation_token or CancellationToken()
         if int(manifest.get("schema_version", 0)) != 1:
             raise ValueError("Version de manifiesto del editor no compatible.")
@@ -452,9 +538,6 @@ class PDFEditorProcessor:
                 page = result_document[target_index]
                 if "rotation" in page_spec:
                     page.set_rotation(int(page_spec["rotation"]) % 360)
-                crop = page_spec.get("crop")
-                if isinstance(crop, dict):
-                    page.set_cropbox(_rect(crop))
                 self._report(progress_callback, 5 + int(20 * (target_index + 1) / max(1, len(page_specs))))
 
             self._restore_table_of_contents(main_document, result_document, source_to_result)
@@ -470,31 +553,51 @@ class PDFEditorProcessor:
             for page_index, page_objects in objects_by_page.items():
                 token.raise_if_cancelled()
                 page = result_document[page_index]
-                replacements: list[dict[str, Any]] = []
-                for item in page_objects:
-                    if item.get("type") not in {"redaction", "edit_text", "replace_text"}:
-                        continue
-                    payload = item.get("payload") or {}
-                    if item.get("type") in {"edit_text", "replace_text"} and "original_text" in payload and payload.get("text") == payload.get("original_text"):
-                        continue
-                    original_bounds = payload.get("original_bounds") or [item.get("bounds")]
-                    style = item.get("style") or {}
-                    for bounds in original_bounds:
-                        rect = _page_rect(page, {"bounds": bounds})
-                        page.add_redact_annot(rect, fill=None if item.get("type") != "redaction" else _hex_color(style.get("fill"), (1, 1, 1)), cross_out=False)
-                    if item.get("type") in {"edit_text", "replace_text"}:
-                        replacements.append(item)
-                if replacements or any(item.get("type") == "redaction" for item in page_objects):
-                    page.apply_redactions(images=0, graphics=0)
+                changed = [item for item in page_objects if not _is_unchanged_edit(item)]
+                source_path = Path(str(page_specs[page_index].get("source_path") or input_path)).resolve()
+                allow_fallback = bool((manifest.get("export_options") or {}).get("allow_font_fallback"))
 
-                for item in page_objects:
+                # Images first: locating them relies on the page's original content stream.
+                moved_images = self._remove_edited_images(page, [item for item in changed if item.get("type") == "edit_image"])
+                text_edits = [item for item in changed if item.get("type") in {"edit_text", "replace_text"}]
+                for item in text_edits:
+                    for bounds in (item.get("payload") or {}).get("original_bounds") or [item.get("bounds")]:
+                        page.add_redact_annot(_page_rect(page, {"bounds": bounds}), fill=None, cross_out=False)
+                if text_edits:
+                    page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+
+                # Edited originals are written back before any redaction runs. Otherwise a redaction
+                # drawn over an edited paragraph would leave the rewritten text readable below it.
+                pending_edits = sum(item.get("type") in {"edit_text", "replace_text", "edit_image"} for item in changed)
+                redactions: list[dict[str, Any]] = []
+                for item in changed:
                     item_type = str(item.get("type", ""))
-                    if item_type == "redaction" or (item_type in {"edit_text", "replace_text"} and "original_text" in (item.get("payload") or {}) and item["payload"].get("text") == item["payload"].get("original_text")):
+                    if item_type == "redaction":
+                        redactions.append(item)
                         continue
-                    source_spec = page_specs[page_index]
-                    source_path = Path(str(source_spec.get("source_path") or input_path)).resolve()
-                    self._apply_object(page, item, sources.get(source_path), bool((manifest.get("export_options") or {}).get("allow_font_fallback")))
+                    if redactions and not pending_edits:
+                        self._apply_true_redactions(page, redactions)
+                        redactions = []
+                    if item_type == "edit_image":
+                        self._insert_edited_image(page, item, moved_images.get(id(item)))
+                    else:
+                        self._apply_object(page, item, sources.get(source_path), allow_fallback)
+                    pending_edits -= item_type in {"edit_text", "replace_text", "edit_image"}
+                if redactions:
+                    self._apply_true_redactions(page, redactions)
                 self._report(progress_callback, 25 + int(45 * (page_index + 1) / max(1, result_document.page_count)))
+
+            # Object coordinates refer to the uncropped page, so the crop goes after them and
+            # before headers and footers, which belong to the visible area.
+            for page_index, page_spec in enumerate(page_specs):
+                crop = page_spec.get("crop")
+                if isinstance(crop, dict):
+                    page = result_document[page_index]
+                    visible = page.cropbox
+                    requested = (_rect(crop) + (visible.x0, visible.y0, visible.x0, visible.y0)) & visible
+                    if requested.is_empty:
+                        raise ValueError(f"El recorte de la página {page_index + 1} queda fuera de la página.")
+                    page.set_cropbox(requested)
 
             self._apply_document_operations(result_document, manifest.get("document_operations") or {})
             export_options = manifest.get("export_options") or {}
@@ -504,13 +607,17 @@ class PDFEditorProcessor:
                     widgets=bool(export_options.get("flatten_forms")),
                 )
             token.raise_if_cancelled()
+            save_options = self._export_save_options(export_options)
+            if any(item.get("type") in {"redaction", "edit_image", "edit_text", "replace_text"} for item in objects):
+                # Removed text and images survive as orphan objects unless they are collected.
+                save_options["garbage"] = 4
             result_document.save(
                 str(temporary_path),
                 # PyMuPDF's content-stream cleaner can discard the visual
                 # appearance of content inserted after a redaction. Garbage
                 # collection and deflate are applied only when compression is
                 # selected in the export dialog.
-                **self._export_save_options(export_options),
+                **save_options,
             )
             result_document.close()
             result_document = None
@@ -550,6 +657,154 @@ class PDFEditorProcessor:
             raise FileNotFoundError(f"No se encontro {label}: {path}")
         return path
 
+    @staticmethod
+    def _apply_true_redactions(page: fitz.Page, items: list[dict[str, Any]]) -> None:
+        """Delete text, pixels, vector art, annotations and fields below each redaction."""
+        rects = [_page_rect(page, item) for item in items]
+        document = page.parent
+        for widget in list(page.widgets() or []):
+            if any(widget.rect.intersects(rect) for rect in rects):
+                # AcroForm keeps a reference to the field, so its value is cleared as well.
+                parent_kind, parent = document.xref_get_key(widget.xref, "Parent")
+                owners = [widget.xref] + ([int(parent.split()[0])] if parent_kind == "xref" else [])
+                for owner in owners:
+                    for key in ("V", "DV", "AP", "RV"):
+                        if document.xref_get_key(owner, key)[0] != "null":
+                            document.xref_set_key(owner, key, "null")
+                page.delete_widget(widget)
+        for xref in [annot.xref for annot in page.annots() or []]:
+            annot = page.load_annot(xref)
+            if any(annot.rect.intersects(rect) for rect in rects):
+                page.delete_annot(annot)
+
+        graphics = fitz.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED
+        for drawing in page.get_drawings():
+            bounds = drawing["rect"] + (-0.01, -0.01, 0.01, 0.01)
+            # Simple frames and backgrounds carry no information. A detailed path that is only
+            # partly covered (outlined text, a chart) has to go entirely.
+            detailed = len(drawing["items"]) > 8 or any(shape[0] == "c" for shape in drawing["items"])
+            if detailed and any(bounds.intersects(rect) and bounds not in rect for rect in rects):
+                graphics = fitz.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED
+                break
+        for item, rect in zip(items, rects):
+            page.add_redact_annot(rect, fill=_hex_color((item.get("style") or {}).get("fill"), (1, 1, 1)), cross_out=False)
+        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS, graphics=graphics)
+
+    @staticmethod
+    def _extract_placed_image(document: fitz.Document, info: dict[str, Any]) -> bytes:
+        """Return the image as it looks on the page, with its mask, rotation and mirroring applied."""
+        from PIL import Image
+
+        xref = int(info["xref"])
+        pixmap = fitz.Pixmap(document, xref)
+        if pixmap.colorspace is None or pixmap.colorspace.n != 3:
+            pixmap = fitz.Pixmap(fitz.csRGB, pixmap)
+        mask_kind, mask = document.xref_get_key(xref, "SMask")
+        if mask_kind == "xref":
+            if pixmap.alpha:
+                pixmap = fitz.Pixmap(pixmap, 0)
+            mask_pixmap = fitz.Pixmap(document, int(mask.split()[0]))
+            if (mask_pixmap.width, mask_pixmap.height) == (pixmap.width, pixmap.height):
+                pixmap = fitz.Pixmap(pixmap, mask_pixmap)
+        matrix = fitz.Matrix(info["transform"])
+        if matrix.a > 0 and matrix.d > 0 and abs(matrix.b) < 0.01 and abs(matrix.c) < 0.01:
+            return pixmap.tobytes("png")
+        box = fitz.Rect(info["bbox"])
+        scale = max(pixmap.width / max(1.0, math.hypot(matrix.a, matrix.b)), pixmap.height / max(1.0, math.hypot(matrix.c, matrix.d)))
+        scale = min(scale, 6000 / max(box.width, box.height))
+        size = (max(1, round(box.width * scale)), max(1, round(box.height * scale)))
+        # Output pixel -> page point -> unit square -> source pixel.
+        inverse = fitz.Matrix(box.width / size[0], 0, 0, box.height / size[1], box.x0, box.y0) * ~matrix * fitz.Matrix(pixmap.width, pixmap.height)
+        with Image.open(io.BytesIO(pixmap.tobytes("png"))) as source:
+            placed = source.convert("RGBA").transform(
+                size, Image.Transform.AFFINE,
+                (inverse.a, inverse.c, inverse.e, inverse.b, inverse.d, inverse.f), Image.Resampling.BICUBIC,
+            )
+        buffer = io.BytesIO()
+        placed.save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    def _remove_edited_images(self, page: fitz.Page, items: list[dict[str, Any]]) -> dict[int, bytes]:
+        """Remove the selected image instances from the page and return the ones that only move."""
+        extracted: dict[int, bytes] = {}
+        if not items:
+            return extracted
+        document = page.parent
+        page.clean_contents()
+        placed = page.get_image_info(xrefs=True)
+        resources = page.get_images(full=True)
+        names = {int(entry[0]): str(entry[7]) for entry in resources if int(entry[9]) == 0}
+        stream_edits: dict[str, set[int]] = {}
+        by_area: list[fitz.Rect] = []
+        for item in items:
+            payload = item.get("payload") or {}
+            original = _rect({"bounds": payload["original_bounds"]})
+            match = next((index for index, info in enumerate(placed) if _same_rect(fitz.Rect(info["bbox"]), original, 1.5)), None)
+            if match is None:
+                raise ValueError("No se encontró la imagen original que se quiere modificar.")
+            info = placed[match]
+            action = str(payload.get("action", "move"))
+            if action == "replace":
+                self._required_asset(payload.get("path"), "la imagen")
+            elif action == "move":
+                if not info["xref"]:
+                    raise ValueError("Esta imagen está incrustada en la página y no se puede mover. Puedes reemplazarla o eliminarla.")
+                extracted[id(item)] = self._extract_placed_image(document, info)
+            elif action != "delete":
+                raise ValueError(f"Acción de imagen no compatible: {action}")
+            name = names.get(int(info["xref"]))
+            drawn = [index for index, other in enumerate(placed) if other["xref"] == info["xref"]]
+            if name and page.read_contents().count(f"/{name} Do".encode()) == len(drawn):
+                stream_edits.setdefault(name, set()).add(drawn.index(match))
+            else:
+                by_area.append(original)
+        if stream_edits:
+            content = page.read_contents()
+            for name, occurrences in stream_edits.items():
+                counter = iter(range(content.count(f"/{name} Do".encode())))
+                content = re.sub(rb"/" + re.escape(name.encode()) + rb" Do\b", lambda found: b"" if next(counter) in occurrences else found.group(), content)
+            document.update_stream(page.get_contents()[0], content)
+            page.clean_contents()
+        for rect in by_area:
+            # Images nested in form objects or inline in the stream have no removable name.
+            page.add_redact_annot(rect + (0.5, 0.5, -0.5, -0.5), fill=None, cross_out=False)
+        if by_area:
+            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_REMOVE, graphics=fitz.PDF_REDACT_LINE_ART_NONE, text=fitz.PDF_REDACT_TEXT_NONE)
+        return extracted
+
+    def _insert_edited_image(self, page: fitz.Page, item: dict[str, Any], original: bytes | None) -> None:
+        payload = item.get("payload") or {}
+        action = str(payload.get("action", "move"))
+        if action == "replace":
+            page.insert_image(_page_rect(page, item), filename=str(payload["path"]), keep_proportion=bool(payload.get("keep_proportion", True)))
+        elif action == "move" and original is not None:
+            page.insert_image(_page_rect(page, item), stream=original, keep_proportion=False)
+
+    @staticmethod
+    def _insert_rotated_image(page: fitz.Page, rect: fitz.Rect, path: Path, angle: float, keep_proportion: bool) -> None:
+        """Rotate clockwise around the centre of the box, as the editor preview does."""
+        from PIL import Image, ImageOps
+
+        with Image.open(path) as source:
+            image = ImageOps.exif_transpose(source).convert("RGBA")
+        width, height = rect.width, rect.height
+        if keep_proportion:
+            factor = min(width / image.width, height / image.height)
+            width, height = image.width * factor, image.height * factor
+        else:
+            image = image.resize((image.width, max(1, round(image.width * height / width))))
+        rotated = image.rotate(-angle, expand=True, resample=Image.Resampling.BICUBIC)
+        radians = math.radians(angle)
+        half_width = (width * abs(math.cos(radians)) + height * abs(math.sin(radians))) / 2
+        half_height = (width * abs(math.sin(radians)) + height * abs(math.cos(radians))) / 2
+        center = (rect.tl + rect.br) / 2
+        buffer = io.BytesIO()
+        rotated.save(buffer, format="PNG")
+        page.insert_image(
+            fitz.Rect(center.x - half_width, center.y - half_height, center.x + half_width, center.y + half_height),
+            stream=buffer.getvalue(), keep_proportion=False,
+        )
+
     def _apply_object(self, page: fitz.Page, item: dict[str, Any], font_source: fitz.Document | None = None, allow_font_fallback: bool = False) -> None:
         item_type = str(item.get("type", ""))
         style = item.get("style") or {}
@@ -559,13 +814,29 @@ class PDFEditorProcessor:
         fill = _hex_color(style.get("fill"), (1, 1, 1))
         opacity = min(1.0, max(0.0, float(style.get("opacity", 1))))
         width = max(0.25, float(style.get("stroke_width", 1.5)))
+        # Positive angles turn clockwise, like CSS. fitz matrices use the opposite sign.
+        angle = float(item.get("rotation") or 0) % 360
+        center = (rect.tl + rect.br) / 2
+        morph = (center, fitz.Matrix(-angle)) if angle else None
 
         if item_type in {"text", "edit_text", "replace_text", "stamp"}:
             runs = payload.get("runs")
+            if item_type in {"edit_text", "replace_text"} and not str(payload.get("text", "")).strip():
+                return
             if (item_type == "edit_text" and isinstance(runs, list) and runs and "original_runs" in payload
                     and all(isinstance(run, dict) for run in runs)
                     and "".join(str(run.get("text", "")) for run in runs) == str(payload.get("text", ""))):
-                self._insert_rich_text(page, rect, runs, font_source, opacity, allow_font_fallback, str(style.get("align", "left")))
+                original_runs = payload["original_runs"] if isinstance(payload["original_runs"], list) else []
+                baselines = _run_baselines(original_runs)
+                original_bounds = payload.get("original_bounds")
+                first_baseline = line_pitch = None
+                if baselines and original_bounds:
+                    first_baseline = baselines[0] + rect.y0 - _union(original_bounds).y0
+                if len(baselines) > 1:
+                    # Text that was made larger or smaller keeps the same proportion between lines.
+                    largest = [max((float(run.get("size") or 11) for run in group if str(run.get("text", "")).strip()), default=11.0) for group in (runs, original_runs)]
+                    line_pitch = (baselines[-1] - baselines[0]) / (len(baselines) - 1) * largest[0] / largest[1]
+                self._insert_rich_text(page, rect, runs, font_source, opacity, allow_font_fallback, str(style.get("align", "left")), first_baseline, line_pitch)
                 return
             text = str(payload.get("text", ""))
             font_size = max(4.0, float(style.get("font_size", 14)))
@@ -583,24 +854,47 @@ class PDFEditorProcessor:
                 return
             if item_type in {"edit_text", "replace_text"}:
                 rect = fitz.Rect(rect.x0, rect.y0, rect.x1 + font_size * 0.5, rect.y1 + font_size * 0.5)
-            result = page.insert_textbox(
-                rect,
-                text,
-                fontsize=font_size,
-                fontname=str(style.get("font_name", "helv")),
-                fontfile=style.get("font_file"),
-                color=color,
-                fill_opacity=opacity,
-                align=alignments.get(str(style.get("align", "left")), fitz.TEXT_ALIGN_LEFT),
-                overlay=True,
-            )
+            font_name = str(style.get("font_name", "helv"))
+            font_file = style.get("font_file")
+            if not font_file and any(ord(character) > 255 for character in text):
+                # The base PDF fonts only cover Latin-1.
+                fallback = _fallback_font_path("bo" in font_name or font_name.endswith("bi"), font_name.endswith(("it", "bi")))
+                if fallback:
+                    font_name, font_file = f"everend-{fallback.stem}", str(fallback)
+
+            def write(box: fitz.Rect, size: float) -> float:
+                return page.insert_textbox(
+                    box, text, fontsize=size, fontname=font_name, fontfile=font_file, color=color, fill_opacity=opacity,
+                    align=alignments.get(str(style.get("align", "left")), fitz.TEXT_ALIGN_LEFT), morph=morph, overlay=True,
+                )
+
+            if item_type == "stamp":
+                if payload.get("border"):
+                    page.draw_rect(rect, color=color, width=width, stroke_opacity=opacity, morph=morph)
+                while True:
+                    # Two line heights absorb the ascender and descender of any base font.
+                    lines = text.count("\n") + 1
+                    top = max(0.0, (rect.height - font_size * 1.4 * lines) / 2)
+                    result = write(fitz.Rect(rect.x0 + width, rect.y0 + top, rect.x1 - width, rect.y1), font_size)
+                    if result >= 0 or font_size <= 4:
+                        break
+                    font_size = max(4.0, font_size * 0.9)
+            else:
+                result = write(rect, font_size)
+                if result < 0 and item_type == "text":
+                    # The editor shows overflowing text, so the box grows downwards to match.
+                    result = write(fitz.Rect(rect.x0, rect.y0, rect.x1, max(rect.y1, page.cropbox.height)), font_size)
             if result < 0:
-                raise ValueError(f"El texto del objeto {item.get('id', '')} no cabe en su cuadro.")
+                raise ValueError(f"El texto «{text[:40]}» no cabe en su cuadro. Amplía el cuadro o reduce la fuente.")
             return
 
         if item_type in {"image", "signature_visual"}:
             image_path = self._required_asset(payload.get("path"), "la imagen")
-            page.insert_image(rect, filename=str(image_path), keep_proportion=bool(payload.get("keep_proportion", True)), overlay=True)
+            keep_proportion = bool(payload.get("keep_proportion", True))
+            if angle:
+                self._insert_rotated_image(page, rect, image_path, angle, keep_proportion)
+            else:
+                page.insert_image(rect, filename=str(image_path), keep_proportion=keep_proportion, overlay=True)
             return
 
         if item_type in {"highlight", "underline", "strikeout"}:
@@ -608,7 +902,7 @@ class PDFEditorProcessor:
                 "highlight": page.add_highlight_annot,
                 "underline": page.add_underline_annot,
                 "strikeout": page.add_strikeout_annot,
-            }[item_type](rect)
+            }[item_type](self._annotation_quads(rect, payload))
             annotation.set_colors(stroke=color)
             annotation.set_opacity(opacity)
             annotation.update()
@@ -630,21 +924,30 @@ class PDFEditorProcessor:
         if item_type == "ink":
             points = [fitz.Point(float(point[0]), float(point[1])) for point in payload.get("points", [])]
             if len(points) >= 2:
-                if page.rotation:
+                if isinstance(payload.get("original_bounds"), dict):
+                    transform = self._box_matrix(payload["original_bounds"], rect)
+                    points = [point * transform for point in points]
+                elif page.rotation:
+                    # Drafts without original_bounds stored the points as seen on the rotated page.
                     points = [point * page.derotation_matrix for point in points]
                 shape = page.new_shape()
                 shape.draw_polyline(points)
-                shape.finish(color=color, width=width, stroke_opacity=opacity)
+                shape.finish(color=color, width=width, stroke_opacity=opacity, morph=morph, closePath=False, lineCap=1)
                 shape.commit(overlay=True)
             return
 
         if item_type == "shape":
             shape_kind = str(payload.get("shape", "rectangle"))
+            start, end = fitz.Point(rect.tl), fitz.Point(rect.br)
+            if payload.get("flip_x"):
+                start.x, end.x = end.x, start.x
+            if payload.get("flip_y"):
+                start.y, end.y = end.y, start.y
             shape = page.new_shape()
             if shape_kind == "ellipse":
                 shape.draw_oval(rect)
             elif shape_kind in {"line", "arrow"}:
-                shape.draw_line(rect.tl, rect.br)
+                shape.draw_line(start, end)
             else:
                 shape.draw_rect(rect)
             shape.finish(
@@ -653,10 +956,15 @@ class PDFEditorProcessor:
                 width=width,
                 stroke_opacity=opacity,
                 fill_opacity=opacity,
+                morph=morph,
             )
             shape.commit(overlay=True)
             if shape_kind == "arrow":
-                annotation = page.add_line_annot(rect.tl, rect.br)
+                if morph:
+                    turn = fitz.Matrix(1, 0, 0, 1, -center.x, -center.y) * fitz.Matrix(angle) * fitz.Matrix(1, 0, 0, 1, center.x, center.y)
+                    start, end = start * turn, end * turn
+                annotation = page.add_line_annot(start, end)
+                annotation.set_border(width=width)
                 annotation.set_line_ends(fitz.PDF_ANNOT_LE_NONE, fitz.PDF_ANNOT_LE_CLOSED_ARROW)
                 annotation.set_colors(stroke=color)
                 annotation.update(opacity=opacity)
@@ -666,7 +974,24 @@ class PDFEditorProcessor:
             self._upsert_form_field(page, rect, payload)
 
     @staticmethod
-    def _insert_rich_text(page: fitz.Page, rect: fitz.Rect, runs: list[dict[str, Any]], source: fitz.Document | None, opacity: float, allow_fallback: bool = False, alignment: str = "left") -> None:
+    def _box_matrix(original: dict[str, Any], rect: fitz.Rect) -> fitz.Matrix:
+        """Map coordinates captured inside the original box to its moved or resized version."""
+        source = _rect({"bounds": original})
+        scale_x, scale_y = rect.width / source.width, rect.height / source.height
+        return fitz.Matrix(scale_x, 0, 0, scale_y, rect.x0 - source.x0 * scale_x, rect.y0 - source.y0 * scale_y)
+
+    @staticmethod
+    def _annotation_quads(rect: fitz.Rect, payload: dict[str, Any]) -> list[fitz.Quad]:
+        """One quad per marked line. Objects without line rectangles mark their whole box."""
+        lines = payload.get("rects")
+        if not lines:
+            return [rect.quad]
+        transform = PDFEditorProcessor._box_matrix(payload["original_bounds"], rect) if payload.get("original_bounds") else fitz.Identity
+        return [(_rect({"bounds": line}) * transform).quad for line in lines]
+
+    @staticmethod
+    def _insert_rich_text(page: fitz.Page, rect: fitz.Rect, runs: list[dict[str, Any]], source: fitz.Document | None, opacity: float, allow_fallback: bool = False, alignment: str = "left",
+                          first_baseline: float | None = None, line_pitch: float | None = None) -> None:
         archive = fitz.Archive()
         faces: dict[int, tuple[str, fitz.Font]] = {}
         rules: list[str] = []
@@ -696,6 +1021,12 @@ class PDFEditorProcessor:
                         faces[xref] = (family_name, candidate)
                     except Exception as exc:
                         font_error = str(exc)
+                        standard = _standard_font(str(run.get("font", "")))
+                        if standard is not None:
+                            family_name = f"pdfstandard{xref}"
+                            archive.add((standard.buffer, f"{family_name}.cff"))
+                            rules.append(f"@font-face {{ font-family: {family_name}; src: url({family_name}.cff); }}")
+                            faces[xref] = (family_name, standard)
                 if xref in faces:
                     family, font = faces[xref]
             else:
@@ -707,10 +1038,7 @@ class PDFEditorProcessor:
                     raise ValueError(f"No se puede usar la fuente original {run.get('font', '')}: {detail}. Activa 'Permitir fuente alternativa' para exportar.")
                 flags = int(run.get("flags") or 0)
                 bold, italic = bool(flags & 16), bool(flags & 2)
-                windows_font = "arialbi.ttf" if bold and italic else "arialbd.ttf" if bold else "ariali.ttf" if italic else "arial.ttf"
-                linux_font = "DejaVuSans-BoldOblique.ttf" if bold and italic else "DejaVuSans-Bold.ttf" if bold else "DejaVuSans-Oblique.ttf" if italic else "DejaVuSans.ttf"
-                candidates = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / windows_font, Path("/usr/share/fonts/truetype/dejavu") / linux_font]
-                fallback_path = next((path for path in candidates if path.is_file()), None)
+                fallback_path = _fallback_font_path(bold, italic)
                 if fallback_path is None:
                     raise ValueError("No se encontró una fuente alternativa instalada para el texto editado.")
                 fallback_key = -(1 + int(bold) + 2 * int(italic))
@@ -731,8 +1059,24 @@ class PDFEditorProcessor:
             escaped = html.escape(text).replace("\n", "<br>")
             content.append(f'<span style="font-family:{family};font-size:{size}pt;color:#{color:06x}">{escaped}</span>')
         alignment = alignment if alignment in {"left", "center", "right", "justify"} else "left"
-        css = "\n".join(rules) + f"\nbody, div {{ margin: 0; padding: 0; line-height: 1.1; text-align: {alignment}; }}"
-        spare, _ = page.insert_htmlbox(rect, "<div>" + "".join(content) + "</div>", css=css, archive=archive, scale_low=1, opacity=opacity)
+        line_height = f"{line_pitch:.3f}pt" if line_pitch else "1.1"
+        css = "\n".join(rules) + f"\nbody, div {{ margin: 0; padding: 0; line-height: {line_height}; text-align: {alignment}; }}"
+        markup = "<div>" + "".join(content) + "</div>"
+        if first_baseline is not None:
+            # The baseline depends on the metrics of each font, so it is measured on a scratch
+            # page and the box is moved by the difference.
+            with fitz.open() as scratch:
+                trial = scratch.new_page(width=max(page.cropbox.width, rect.x1 + 10), height=rect.y1 + 3000)
+                trial.insert_htmlbox(fitz.Rect(rect.x0, rect.y0, rect.x1, rect.y1 + 2900), markup, css=css, archive=archive, scale_low=1)
+                written = _run_baselines([
+                    span for block in trial.get_text("dict", flags=0)["blocks"] for line in block.get("lines", []) for span in line["spans"]
+                ])
+            if written:
+                shift = first_baseline - written[0]
+                if written[-1] + shift > rect.y1 + 0.5:
+                    raise ValueError("El texto editado no cabe en el párrafo. Reduce el texto o amplía su cuadro.")
+                rect = fitz.Rect(rect.x0, rect.y0 + shift, rect.x1, rect.y1 + shift + 2 * (line_pitch or 0) + 100)
+        spare, _ = page.insert_htmlbox(rect, markup, css=css, archive=archive, scale_low=1, opacity=opacity)
         if spare < 0:
             raise ValueError("El texto editado no cabe en el párrafo. Reduce el texto o amplía su cuadro.")
 
@@ -797,7 +1141,7 @@ class PDFEditorProcessor:
         metadata = operations.get("metadata")
         if isinstance(metadata, dict):
             current = dict(document.metadata or {})
-            current.update({key: str(value) for key, value in metadata.items() if key in current})
+            current.update({key: "" if value is None else str(value) for key, value in metadata.items() if key in current})
             document.set_metadata(current)
 
         watermark = str(operations.get("watermark", "")).strip()
@@ -805,31 +1149,28 @@ class PDFEditorProcessor:
         footer = str(operations.get("footer", "")).strip()
         page_numbers = bool(operations.get("page_numbers"))
         for index, page in enumerate(document):
-            page_width = page.cropbox.width
-            page_height = page.cropbox.height
+            # Measured on the page as it is read, so turned pages keep their header at the top.
+            page_width, page_height = page.rect.width, page.rect.height
+
+            def write(rect: fitz.Rect, text: str, page: fitz.Page = page, **options: Any) -> None:
+                box = (rect * page.derotation_matrix).normalize()
+                page.insert_textbox(box, text, align=fitz.TEXT_ALIGN_CENTER, rotate=page.rotation, overlay=True, **options)
+
             if watermark:
-                page.insert_textbox(
-                    fitz.Rect(36, page_height / 2 - 42, page_width - 36, page_height / 2 + 42),
-                    watermark,
-                    fontsize=42,
-                    color=(0.65, 0.65, 0.65),
-                    fill_opacity=0.22,
-                    align=fitz.TEXT_ALIGN_CENTER,
-                    overlay=True,
+                # Text that does not fit is not written at all, so long watermarks shrink to one line.
+                size = max(8.0, min(42.0, 42.0 * (page_width - 80) / max(1.0, fitz.get_text_length(watermark, fontsize=42))))
+                write(
+                    fitz.Rect(36, page_height / 2 - 42, page_width - 36, page_height / 2 + 42), watermark,
+                    fontsize=size, color=(0.65, 0.65, 0.65), fill_opacity=0.22,
                 )
             if header:
-                page.insert_textbox(fitz.Rect(36, 18, page_width - 36, 44), header, fontsize=9, align=fitz.TEXT_ALIGN_CENTER)
+                write(fitz.Rect(36, 18, page_width - 36, 44), header, fontsize=9)
             footer_text = footer
             if page_numbers:
                 number = f"{index + 1} / {document.page_count}"
                 footer_text = f"{footer_text}  {number}".strip()
             if footer_text:
-                page.insert_textbox(
-                    fitz.Rect(36, page_height - 36, page_width - 36, page_height - 14),
-                    footer_text,
-                    fontsize=9,
-                    align=fitz.TEXT_ALIGN_CENTER,
-                )
+                write(fitz.Rect(36, page_height - 36, page_width - 36, page_height - 14), footer_text, fontsize=9)
 
     @staticmethod
     def _can_sign_incrementally(document: fitz.Document, input_path: Path, manifest: dict[str, Any]) -> bool:

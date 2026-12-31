@@ -18,6 +18,8 @@ Suite Open Source de utilidades locales para documentos PDF, imágenes y audio. 
 - **Audio:** transcribir MP3, WAV, OPUS, OGG, M4A, AAC o FLAC con Whisper local (opcional).
 - **Videos:** convertir videos entre MP4, MOV, MKV, WebM y AVI con perfiles H.264 o ProRes para edición; descargar videos individuales autorizados con `yt-dlp` (opcional).
 - **Flujo de trabajo:** arrastrar y soltar, filtrado por compatibilidad, progreso, cancelación y carpetas de salida organizadas.
+- **Varios archivos:** añade archivos o carpetas completas; cada archivo se procesa por separado y un error no detiene a los demás.
+- **CLI:** comando `everend` con salida JSON para scripts y agentes de IA.
 - **MCP local:** operaciones por STDIO o Streamable HTTP en loopback, con carpetas aprobadas, cola FIFO e historial compartido.
 
 La aplicación procesa los archivos localmente. La transcripción descarga el modelo de Whisper la primera vez y requiere FFmpeg. La conversión de video usa FFmpeg y puede instalarlo desde la interfaz.
@@ -91,7 +93,7 @@ El entorno virtual local debe vivir en `.venv/` y los resultados generados en `o
 
 Consulta [CONTRIBUTING.md](CONTRIBUTING.md), [docs/architecture.md](docs/architecture.md) y [docs/roadmap.md](docs/roadmap.md) antes de añadir una utilidad.
 
-Para configurar clientes MCP y el servicio local, consulta [docs/mcp.md](docs/mcp.md).
+Para usar Everend desde una IA, un cliente MCP o la terminal, consulta [docs/mcp.md](docs/mcp.md).
 
 ## Estructura
 

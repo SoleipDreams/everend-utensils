@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Callable, List, Tuple, Optional
 from PIL import Image, ImageFilter, ImageEnhance
 
+from ..utils.file_manager import available_path
+
 
 class ImageProcessor:
     """Procesador de operaciones con imágenes."""
@@ -121,8 +123,8 @@ class ImageProcessor:
         try:
             img = Image.open(input_path)
             
-            # Convertir RGBA a RGB si es necesario
-            if img.mode == 'RGBA':
+            # JPEG no admite transparencia; en los demás formatos se conserva.
+            if output_path.suffix.lower() in {'.jpg', '.jpeg', '.jpe', '.jfif'} and img.mode not in {'RGB', 'L', 'CMYK'}:
                 img = img.convert('RGB')
             
             img.save(output_path, quality=quality, optimize=True)
@@ -224,12 +226,15 @@ class ImageProcessor:
             import fitz
 
             document = fitz.open(str(pdf_path))
+            if document.needs_pass:
+                document.close()
+                raise PermissionError("El PDF está protegido con contraseña.")
             scale = dpi / 72.0
             matrix = fitz.Matrix(scale, scale)
             output_files = []
             for i, page in enumerate(document):
                 pixmap = page.get_pixmap(matrix=matrix, alpha=False)
-                output_file = output_folder / f"{pdf_path.stem}_page_{i + 1}.{fmt.lower()}"
+                output_file = available_path(output_folder / f"{pdf_path.stem}_page_{i + 1}.{fmt.lower()}")
                 pixmap.save(str(output_file))
                 output_files.append(output_file)
             document.close()

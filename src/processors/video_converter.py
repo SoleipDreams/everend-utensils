@@ -22,6 +22,13 @@ VIDEO_INPUT_EXTENSIONS = frozenset({
     ".mxf", ".ogv", ".rm", ".rmvb", ".roq", ".ts", ".vob", ".webm", ".wmv",
 })
 
+AUDIO_OUTPUT_CODECS = {
+    "mp3": ("libmp3lame", "-q:a", "2"),
+    "m4a": ("aac", "-b:a", "192k"),
+    "wav": ("pcm_s16le",),
+    "flac": ("flac",),
+}
+
 
 class VideoConverter:
     """Transcodifica videos con perfiles compatibles o pensados para edición."""
@@ -89,8 +96,8 @@ class VideoConverter:
         output_path = Path(output_path)
         container = str(container).strip().lower().lstrip(".")
         profile = str(profile).strip().lower()
-        if container not in self.OUTPUT_CONTAINERS:
-            raise ValueError(f"Contenedor de video no compatible: {container}")
+        if container not in self.OUTPUT_CONTAINERS and container not in AUDIO_OUTPUT_CODECS:
+            raise ValueError(f"Formato de salida no compatible: {container}")
         if profile not in {"compatible", "editing"}:
             raise ValueError(f"Perfil de video no compatible: {profile}")
         if profile == "editing" and container != "mov":
@@ -109,7 +116,10 @@ class VideoConverter:
             status_callback("Analizando la duración del video…")
         duration = self._probe_duration(ffmpeg, input_path)
         if status_callback:
-            status_callback("Convirtiendo video con FFmpeg…")
+            status_callback(
+                "Extrayendo audio con FFmpeg…" if container in AUDIO_OUTPUT_CODECS
+                else "Convirtiendo video con FFmpeg…"
+            )
 
         command = self._build_command(ffmpeg, input_path, output_path, container, profile)
         updates: queue.Queue[Optional[str]] = queue.Queue()
@@ -162,6 +172,8 @@ class VideoConverter:
                     error_output.seek(0)
                     details = error_output.read().decode("utf-8", errors="replace")
                     self._remove_partial(output_path)
+                    if container in AUDIO_OUTPUT_CODECS and "matches no streams" in details:
+                        raise RuntimeError("El video no contiene una pista de audio.")
                     lines = [line.strip() for line in details.splitlines() if line.strip()]
                     detail = " ".join(lines[-3:])
                     reason = f" FFmpeg: {detail}" if detail else ""
@@ -185,10 +197,15 @@ class VideoConverter:
     def _build_command(ffmpeg: Path, source: Path, destination: Path, container: str, profile: str) -> list[str]:
         command = [
             str(ffmpeg), "-hide_banner", "-nostdin", "-loglevel", "error", "-n",
-            "-i", str(source), "-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0",
-            "-map_chapters", "0", "-sn", "-dn",
+            "-i", str(source),
         ]
-        if profile == "editing":
+        audio_codec = AUDIO_OUTPUT_CODECS.get(container)
+        if audio_codec is None:
+            command.extend(["-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0",
+                            "-map_chapters", "0", "-sn", "-dn"])
+        if audio_codec:
+            command.extend(["-map", "0:a:0", "-map_metadata", "0", "-vn", "-sn", "-dn", "-c:a", *audio_codec])
+        elif profile == "editing":
             command.extend(["-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le", "-c:a", "pcm_s16le"])
         elif container == "webm":
             command.extend(["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-deadline", "good", "-cpu-used", "2", "-c:a", "libopus", "-b:a", "128k"])

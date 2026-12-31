@@ -8,11 +8,15 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Lock
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
 from .audio_processor import AudioProcessor
+from .video_converter import AUDIO_OUTPUT_CODECS
 
 
 ProgressCallback = Callable[[int], None]
@@ -24,8 +28,14 @@ class VideoDownloader:
     """Descarga un único video de cualquier extractor compatible con yt-dlp."""
 
     _QUALITIES = {"best", "2160", "1440", "1080", "720", "480", "360"}
-    _CONTAINERS = {"mp4", "webm"}
+    VIDEO_FORMATS = ("mp4", "webm")
     _PACKAGE_SPEC = "yt-dlp>=2024.12.13"
+    _install_lock = Lock()
+
+    @staticmethod
+    def split_urls(value: str) -> list[str]:
+        """Separa enlaces pegados con espacios o saltos de línea y conserva su orden."""
+        return list(dict.fromkeys(value.split()))
 
     @staticmethod
     def validate_url(value: str) -> str:
@@ -101,10 +111,15 @@ class VideoDownloader:
 
     @classmethod
     def _format_selector(cls, quality: str, container: str, ffmpeg_available: bool) -> str:
+        if container in AUDIO_OUTPUT_CODECS:
+            if not ffmpeg_available:
+                raise RuntimeError("Se requiere FFmpeg para descargar solo el audio.")
+            # Some direct video links do not declare their audio codec.
+            return "bestaudio/best[acodec!=?none]"
         if quality not in cls._QUALITIES:
             raise ValueError("La calidad debe ser best, 2160, 1440, 1080, 720, 480 o 360.")
-        if container not in cls._CONTAINERS:
-            raise ValueError("El formato debe ser mp4 o webm.")
+        if container not in cls.VIDEO_FORMATS:
+            raise ValueError(f"Formato de descarga no compatible: {container}")
 
         height = "" if quality == "best" else f"[height<={quality}]"
         if not ffmpeg_available:
@@ -173,6 +188,16 @@ class VideoDownloader:
         except Exception:
             pass
 
+        if container in AUDIO_OUTPUT_CODECS:
+            for path in candidates:
+                if (
+                    path.suffix.lower() == f".{container}"
+                    and path.parent.resolve() == output_folder.resolve()
+                    and path.is_file()
+                ):
+                    return path
+            raise RuntimeError("yt-dlp terminó, pero no se encontró el archivo de audio.")
+
         existing = [path for path in candidates if path.is_file()]
         if existing:
             return max(existing, key=lambda path: path.stat().st_mtime_ns)
@@ -188,6 +213,24 @@ class VideoDownloader:
             return max(changed, key=lambda path: path.stat().st_mtime_ns)
         raise RuntimeError("yt-dlp terminó, pero no se encontró el video descargado.")
 
+    @staticmethod
+    def publish_download(source: Path, output_folder: Path) -> Path:
+        """Publica una descarga completa sin reemplazar un archivo existente."""
+        destination = output_folder / source.name
+        index = 2
+        while True:
+            try:
+                destination.touch(exist_ok=False)
+                break
+            except FileExistsError:
+                destination = output_folder / f"{source.stem}_{index}{source.suffix}"
+                index += 1
+        try:
+            return source.replace(destination)
+        except OSError:
+            destination.unlink(missing_ok=True)
+            raise
+
     def download_video(
         self,
         url: str,
@@ -201,20 +244,24 @@ class VideoDownloader:
         """Descarga un video individual y devuelve su ruta y metadatos."""
         normalized_url = self.validate_url(url)
         notify = status_callback or (lambda _message: None)
+        audio_only = container in AUDIO_OUTPUT_CODECS
+        ffmpeg = self._ffmpeg_path()
+        format_selector = self._format_selector(quality, container, ffmpeg is not None)
         notify("Inicializando el descargador de videos…")
         status = self.dependency_status()
         if not status["ok"]:
-            self.install_dependencies(status_callback=notify)
+            with self._install_lock:
+                self.install_dependencies(status_callback=notify)
 
         import yt_dlp
 
         output_folder = Path(output_folder)
         output_folder.mkdir(parents=True, exist_ok=True)
-        ffmpeg = self._ffmpeg_path()
-        format_selector = self._format_selector(quality, container, ffmpeg is not None)
         if not ffmpeg:
             notify("FFmpeg no está disponible; se intentará un stream progresivo del proveedor…")
-        before = {path: path.stat().st_mtime_ns for path in output_folder.iterdir() if path.is_file()}
+        before = {} if audio_only else {
+            path: path.stat().st_mtime_ns for path in output_folder.iterdir() if path.is_file()
+        }
         notify("Consultando información del proveedor…")
         last_reported = -1
         last_console_at = 0.0
@@ -237,10 +284,13 @@ class VideoDownloader:
                 if message:
                     notify(f"yt-dlp | ERROR: {message}")
 
-        def report(download: Dict[str, Any]) -> None:
-            nonlocal last_reported, last_console_at, active_filename
+        def check_cancelled() -> None:
             if cancellation_checker and cancellation_checker():
                 raise RuntimeError("La operación fue cancelada por el usuario.")
+
+        def report(download: Dict[str, Any]) -> None:
+            nonlocal last_reported, last_console_at, active_filename
+            check_cancelled()
             filename = Path(str(download.get("filename") or "video")).name
             if download.get("status") == "finished":
                 if progress_callback:
@@ -262,7 +312,7 @@ class VideoDownloader:
                     last_console_at = now
                 if percent // 5 > last_reported // 5:
                     last_reported = percent
-                    notify(f"Descargando video… {download_percent}%")
+                    notify(f"Descargando {'audio' if audio_only else 'video'}… {download_percent}%")
                 if now - last_console_at >= 0.5:
                     speed = self._format_size(download.get("speed")) + "/s" if download.get("speed") else "--"
                     eta = self._format_duration(download.get("eta")) if download.get("eta") is not None else "--:--"
@@ -274,8 +324,6 @@ class VideoDownloader:
 
         options: Dict[str, Any] = {
             "format": format_selector,
-            "outtmpl": str(output_folder / "%(title)s [%(id)s].%(ext)s"),
-            "merge_output_format": container,
             "noplaylist": True,
             "restrictfilenames": True,
             "quiet": True,
@@ -285,13 +333,24 @@ class VideoDownloader:
         }
         if ffmpeg:
             options["ffmpeg_location"] = str(ffmpeg)
+        if audio_only:
+            options["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": container}]
+        else:
+            options["merge_output_format"] = container
 
         try:
-            with yt_dlp.YoutubeDL(options) as downloader:
-                info = downloader.extract_info(normalized_url, download=True)
-                if not isinstance(info, dict):
-                    raise RuntimeError("yt-dlp no devolvió información válida del video.")
-                output_path = self._resolve_output_path(downloader, info, output_folder, container, before)
+            workspace = TemporaryDirectory(dir=output_folder) if audio_only else nullcontext(output_folder)
+            with workspace as directory:
+                download_folder = Path(directory)
+                options["outtmpl"] = str(download_folder / "%(title)s [%(id)s].%(ext)s")
+                with yt_dlp.YoutubeDL(options) as downloader:
+                    info = downloader.extract_info(normalized_url, download=True)
+                    if not isinstance(info, dict):
+                        raise RuntimeError("yt-dlp no devolvió información válida del video.")
+                    output_path = self._resolve_output_path(downloader, info, download_folder, container, before)
+                if audio_only:
+                    check_cancelled()
+                    output_path = self.publish_download(output_path, output_folder)
         except RuntimeError:
             raise
         except Exception as exc:  # noqa: BLE001 - se presenta un error accionable en la interfaz
@@ -301,9 +360,9 @@ class VideoDownloader:
                     "Este video no ofrece un stream progresivo compatible. "
                     "Descarga el complemento FFmpeg para la versión ligera o usa la versión completa."
                 ) from exc
-            raise RuntimeError(f"No se pudo descargar el video: {message}") from exc
+            raise RuntimeError(f"No se pudo descargar {'el audio' if audio_only else 'el video'}: {message}") from exc
 
-        notify("Video descargado correctamente.")
+        notify("Audio descargado correctamente." if audio_only else "Video descargado correctamente.")
         return {
             "output_path": output_path,
             "title": info.get("title", output_path.stem),
@@ -311,7 +370,7 @@ class VideoDownloader:
             "uploader": info.get("uploader", ""),
             "provider": info.get("extractor_key") or info.get("extractor", ""),
             "duration": info.get("duration"),
-            "quality": quality,
+            "quality": "best" if audio_only else quality,
             "format": container,
             "url": normalized_url,
         }

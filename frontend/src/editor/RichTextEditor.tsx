@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import type { PdfEditorObject } from "./types";
 import { requestBridge } from "../bridge";
 
@@ -50,13 +50,14 @@ function useEmbeddedFonts(runs: TextRun[], fontSource?: FontSource) {
   }, [fontSource?.path, fontSource?.pageIndex, fontSource?.password, fontSource?.cacheKey, xrefKey]);
 }
 
-export function RichTextPreview({ runs, zoom, align, fontSource }: { runs: TextRun[]; zoom: number; align?: "left" | "center" | "right" | "justify"; fontSource?: FontSource }) {
+export function RichTextPreview({ runs, zoom, align, fontSource, placement }: { placement?: CSSProperties; runs: TextRun[]; zoom: number; align?: "left" | "center" | "right" | "justify"; fontSource?: FontSource }) {
   useEmbeddedFonts(runs, fontSource);
-  return <span style={{ display: "block", width: "100%", lineHeight: 1.1, overflowWrap: "break-word", textAlign: align || "left" }}>{runs.map((run, index) => <span key={index} style={{ ...runStyle(run, zoom, fontSource), lineHeight: 1.1 }}>{run.text}</span>)}</span>;
+  return <span style={{ display: "block", width: "100%", lineHeight: 1.1, overflowWrap: "break-word", textAlign: align || "left", fontSize: runs.length ? `${(runs[0].size || 11) * zoom}px` : undefined, ...placement }}>{runs.map((run, index) => <span key={index} style={{ ...runStyle(run, zoom, fontSource), lineHeight: "inherit" }}>{run.text}</span>)}</span>;
 }
 
 /** Keep the browser's editable DOM stable while typing, so the caret and native undo survive. */
-export function RichTextEditor({ object, zoom, label, onChange, onBlur, initialPoint, fontSource }: {
+export function RichTextEditor({ object, zoom, label, onChange, onBlur, initialPoint, fontSource, placement }: {
+  placement?: CSSProperties;
   object: PdfEditorObject; zoom: number; label: string; initialPoint?: { x: number; y: number } | null; fontSource?: FontSource;
   onChange: (text: string, runs: TextRun[]) => void; onBlur: () => void;
 }) {
@@ -129,7 +130,7 @@ export function RichTextEditor({ object, zoom, label, onChange, onBlur, initialP
     onChange(runs.map((run) => run.text).join(""), runs);
   }
 
-  return <div ref={ref} className="inline-rich-editor" style={{ textAlign: object.style.align || "left" }} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label={label}
+  return <div ref={ref} className="inline-rich-editor" style={{ textAlign: object.style.align || "left", fontSize: `${(initialRuns.current[0]?.size || 11) * zoom}px`, ...placement }} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label={label}
     onPointerDown={(event) => event.stopPropagation()} onInput={collect} onBlur={onBlur}
     onPaste={(event) => { event.preventDefault(); document.execCommand("insertText", false, event.clipboardData.getData("text/plain")); }} />;
 }

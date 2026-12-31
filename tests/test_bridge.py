@@ -17,7 +17,7 @@ class BridgeProtocolTests(unittest.TestCase):
     def test_list_tools_exposes_complete_catalog(self):
         tools = list_tools()
         operation_ids = {tool["operation_id"] for tool in tools}
-        self.assertEqual(len(tools), 17)
+        self.assertEqual(len(tools), 18)
         self.assertIn("pdf_editor", operation_ids)
         editor = next(tool for tool in tools if tool["operation_id"] == "pdf_editor")
         self.assertEqual(editor["execution_mode"], "editor")
@@ -27,6 +27,14 @@ class BridgeProtocolTests(unittest.TestCase):
         youtube = next(tool for tool in tools if tool["operation_id"] == "youtube_download")
         self.assertEqual(youtube["min_files"], 0)
         self.assertIn("url", youtube["parameters"])
+        self.assertTrue(youtube["accepts_multiple_urls"])
+        self.assertEqual(youtube["output_formats"], ["mp4", "webm", "mp3", "m4a", "wav", "flac"])
+        converter = next(tool for tool in tools if tool["operation_id"] == "convert_video")
+        self.assertEqual(converter["parameters"], ["container", "profile"])
+        self.assertEqual(
+            set(converter["output_formats"]),
+            {"avi", "mkv", "mov", "mp4", "webm", "mp3", "m4a", "wav", "flac"},
+        )
 
     def test_validate_files_accepts_supported_input_without_existence_check(self):
         result = validate_files("resize_image", [Path("image.png")], check_exists=False)

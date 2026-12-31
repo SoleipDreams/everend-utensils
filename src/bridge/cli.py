@@ -33,6 +33,7 @@ from ..processors.pdf_processor import PDFProcessor
 from ..processors.pdf_editor_processor import PDFEditorProcessor
 from ..processors.video_converter import VideoConverter
 from ..utils.config import Config
+from ..utils.file_selection import describe_file, expand_paths
 from .protocol import list_image_formats, list_tools, request_id, response, validate_files
 
 
@@ -156,6 +157,21 @@ class BridgeServer:
             self._set_output_settings(payload, identifier)
             return True
 
+        if command == "expand_paths":
+            try:
+                operation_id = str(payload.get("operation_id") or "")
+                extensions = (
+                    OperationRegistry.get(operation_id).extensions
+                    if operation_id
+                    else {extension for definition in OperationRegistry.all() for extension in definition.extensions}
+                )
+                expanded = expand_paths(payload.get("paths", []), extensions, bool(payload.get("recursive", True)))
+                expanded["files"] = [describe_file(path) for path in expanded["files"]]
+                self.emit(response(identifier, type="result", ok=True, **expanded))
+            except Exception as exc:  # noqa: BLE001 - ruta inexistente o sin permisos
+                self.emit(response(identifier, type="error", ok=False, reason=str(exc)))
+            return True
+
         if command == "validate_files":
             result = validate_files(
                 str(payload.get("operation_id", "")),
@@ -265,6 +281,8 @@ class BridgeServer:
         )
 
     def _get_mcp_settings(self, identifier: str) -> None:
+        from ..mcp.server import mcp_tool_count
+
         config = Config()
         enabled = config.get_mcp_http_enabled()
         port = config.get_mcp_http_port()
@@ -285,7 +303,7 @@ class BridgeServer:
                     "running": bool(running and ready),
                     "endpoint": f"http://127.0.0.1:{port}/mcp",
                     "stdio_available": importlib.util.find_spec("mcp") is not None,
-                    "tool_count": sum(1 for definition in OperationRegistry.all() if definition.execution_mode == "batch") + 5,
+                    "tool_count": mcp_tool_count(),
                     "stdio_config": json.dumps({"mcpServers": {"everend-utensils": snippet}}, ensure_ascii=False, indent=2),
                     "last_error": self._mcp_error,
                 },
@@ -534,6 +552,10 @@ class BridgeServer:
 
 def main() -> None:
     arguments = sys.argv[1:]
+    if arguments[:1] == ["--cli"]:
+        from ..agent_cli import main as cli_main
+
+        sys.exit(cli_main(arguments[1:]))
     if "--mcp" in arguments:
         from ..mcp.server import main as mcp_main
 

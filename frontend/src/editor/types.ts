@@ -40,7 +40,8 @@ export type PdfObjectType =
   | "link"
   | "redaction"
   | "stamp"
-  | "form_field";
+  | "form_field"
+  | "edit_image";
 
 export type PdfEditorObject = {
   id: string;
@@ -114,4 +115,6 @@ export type EditorHistory = {
   past: PdfEditorDocument[];
   present: PdfEditorDocument;
   future: PdfEditorDocument[];
+  /** Key of the last mutation; consecutive changes with the same key undo together. */
+  lastKey?: string;
 };

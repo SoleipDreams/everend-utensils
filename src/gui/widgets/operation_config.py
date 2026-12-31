@@ -3,6 +3,7 @@
 from typing import Any, Dict, Optional
 
 from PySide6.QtCore import QSize, Signal
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication, QStyle
 from PySide6.QtWidgets import (
     QComboBox,
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -19,6 +21,26 @@ from PySide6.QtWidgets import (
 
 from ...core.models import OperationDefinition
 from ...processors.image_processor import ImageProcessor
+from ...processors.video_converter import AUDIO_OUTPUT_CODECS
+from ...processors.video_downloader import VideoDownloader
+
+
+class VideoLinksInput(QPlainTextEdit):
+    """Añade los enlaces pegados al campo compartido por el descargador."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setPlaceholderText("Pega uno o varios enlaces de video")
+        self.setMaximumHeight(100)
+
+    def insertFromMimeData(self, source) -> None:
+        links = VideoDownloader.split_urls(source.text())
+        if links and all(link.lower().startswith(("https://", "http://")) for link in links):
+            merged = VideoDownloader.split_urls(f"{self.toPlainText()}\n{source.text()}")
+            self.setPlainText("\n".join(merged))
+            self.moveCursor(QTextCursor.MoveOperation.End)
+        else:
+            super().insertFromMimeData(source)
 
 
 class OperationConfigWidget(QWidget):
@@ -76,10 +98,9 @@ class OperationConfigWidget(QWidget):
             self.controls["pages_per_file"] = control
             self.form_layout.addRow("Páginas por archivo:", control)
         elif definition.operation_id == "youtube_download":
-            url = QLineEdit()
-            url.setPlaceholderText("https://…")
+            url = VideoLinksInput()
             self.controls["url"] = url
-            self.form_layout.addRow("URL del video:", url)
+            self.form_layout.addRow("Enlaces de video:", url)
 
             quality = QComboBox()
             quality.addItem("Mejor disponible", "best")
@@ -87,18 +108,26 @@ class OperationConfigWidget(QWidget):
                 quality.addItem(f"{value}p", value)
             quality.setCurrentIndex(3)
             self.controls["quality"] = quality
-            self.form_layout.addRow("Calidad:", quality)
-
             container = QComboBox()
-            container.addItem("MP4", "mp4")
-            container.addItem("WebM", "webm")
+            for value in VideoDownloader.VIDEO_FORMATS:
+                container.addItem("WebM" if value == "webm" else value.upper(), value)
+            container.insertSeparator(container.count())
+            for value in AUDIO_OUTPUT_CODECS:
+                container.addItem(f"{value.upper()} (audio)", value)
             self.controls["format"] = container
             self.form_layout.addRow("Formato:", container)
+            self.form_layout.addRow("Calidad del video:", quality)
+            container.currentIndexChanged.connect(
+                lambda _index: self.form_layout.setRowVisible(quality, container.currentData() not in AUDIO_OUTPUT_CODECS)
+            )
             self.form_layout.addRow(QLabel("Usa esta herramienta únicamente con contenido cuya descarga tengas autorizada."))
         elif definition.operation_id == "convert_video":
             container = QComboBox()
             for value, label in (("mp4", "MP4"), ("mov", "MOV"), ("mkv", "MKV"), ("webm", "WebM"), ("avi", "AVI")):
                 container.addItem(label, value)
+            container.insertSeparator(container.count())
+            for value in AUDIO_OUTPUT_CODECS:
+                container.addItem(f"{value.upper()} (audio)", value)
             profile = QComboBox()
             profile.addItem("Compatible · estándar", "compatible")
             profile.addItem("Edición · ProRes 422 (MOV)", "editing")
@@ -106,14 +135,20 @@ class OperationConfigWidget(QWidget):
                 lambda _index: container.setCurrentIndex(container.findData("mov"))
                 if profile.currentData() == "editing" else None
             )
-            container.currentIndexChanged.connect(
-                lambda _index: profile.setCurrentIndex(profile.findData("compatible"))
-                if container.currentData() != "mov" and profile.currentData() == "editing" else None
-            )
             self.controls.update(container=container, profile=profile)
             self.form_layout.addRow("Formato de salida:", container)
             self.form_layout.addRow("Perfil:", profile)
-            self.form_layout.addRow(QLabel("El perfil ProRes conserva más calidad para edición y genera archivos más grandes."))
+            profile_hint = QLabel("El perfil ProRes conserva más calidad para edición y genera archivos más grandes.")
+            self.form_layout.addRow(profile_hint)
+
+            def update_profile(_index: int) -> None:
+                value = container.currentData()
+                if value != "mov" and profile.currentData() == "editing":
+                    profile.setCurrentIndex(profile.findData("compatible"))
+                self.form_layout.setRowVisible(profile, value not in AUDIO_OUTPUT_CODECS)
+                self.form_layout.setRowVisible(profile_hint, value not in AUDIO_OUTPUT_CODECS)
+
+            container.currentIndexChanged.connect(update_profile)
         elif definition.operation_id == "add_watermark":
             control = QLineEdit()
             control.setPlaceholderText("Ejemplo: CONFIDENCIAL")
@@ -194,6 +229,8 @@ class OperationConfigWidget(QWidget):
                     params[name] = data if data is not None else control.currentText()
             elif isinstance(control, QLineEdit):
                 params[name] = control.text().strip()
+            elif isinstance(control, QPlainTextEdit):
+                params[name] = control.toPlainText().strip()
             else:
                 params[name] = control.value()
         self.submitted.emit(params)

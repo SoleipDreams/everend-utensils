@@ -6,7 +6,10 @@ export type Tool = {
   extensions: string[];
   min_files: number;
   max_files: number | null;
+  batch_mode?: "each" | "combine" | "single";
   parameters: string[];
+  output_formats?: string[];
+  accepts_multiple_urls?: boolean;
   dependency_hint: string | null;
   execution_mode: "batch" | "editor";
   availability?: "available" | "planned";
@@ -16,6 +19,20 @@ export type ImageFormat = {
   format: string;
   extension: string;
   label: string;
+};
+
+export type FileEntry = {
+  path: string;
+  name: string;
+  size_bytes?: number;
+  extension: string;
+};
+
+export type BatchItem = {
+  input: string;
+  status: "pending" | "running" | "completed" | "failed";
+  output_files: string[];
+  error?: string | null;
 };
 
 export type OutputSettings = {
@@ -54,6 +71,12 @@ export type BridgeEvent = BridgeResponse & {
   value?: number;
   reason?: string;
   output_files?: string[];
+  metadata?: { download_errors?: { url: string; message: string }[]; items?: BatchItem[]; failed_count?: number };
+  index?: number;
+  total?: number;
+  file?: string;
+  status?: string;
+  error?: string | null;
   message?: string;
 };
 

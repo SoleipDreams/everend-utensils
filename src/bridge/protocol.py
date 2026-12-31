@@ -4,6 +4,8 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from ..core.operation_registry import OperationRegistry
+from ..processors.video_converter import AUDIO_OUTPUT_CODECS, VideoConverter
+from ..processors.video_downloader import VideoDownloader
 
 
 PROTOCOL_VERSION = 1
@@ -11,7 +13,7 @@ PROTOCOL_VERSION = 1
 
 def operation_payload(definition) -> dict[str, Any]:
     """Convierte una definición de dominio en datos serializables."""
-    return {
+    payload = {
         "operation_id": definition.operation_id,
         "label": definition.label,
         "category": definition.category,
@@ -22,12 +24,19 @@ def operation_payload(definition) -> dict[str, Any]:
         "parameters": list(definition.parameters),
         "dependency_hint": definition.dependency_hint,
         "execution_mode": definition.execution_mode,
+        "batch_mode": definition.batch_mode,
     }
+    if definition.operation_id == "youtube_download":
+        payload["output_formats"] = [*VideoDownloader.VIDEO_FORMATS, *AUDIO_OUTPUT_CODECS]
+        payload["accepts_multiple_urls"] = True
+    elif definition.operation_id == "convert_video":
+        payload["output_formats"] = [*sorted(VideoConverter.OUTPUT_CONTAINERS), *AUDIO_OUTPUT_CODECS]
+    return payload
 
 
 def list_tools() -> list[dict[str, Any]]:
     """Devuelve el catálogo completo para la UI."""
-    return [operation_payload(definition) for definition in OperationRegistry.all()]
+    return [operation_payload(definition) for definition in OperationRegistry.all() if not definition.agent_only]
 
 
 def list_image_formats() -> list[dict[str, str]]:

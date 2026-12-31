@@ -206,6 +206,24 @@ class RichPdfTextTests(unittest.TestCase):
         with fitz.open(output) as result:
             self.assertIn("Regular", result[0].get_text())
 
+    def test_standard_fonts_need_no_opt_in(self):
+        source, output = self.root / "standard.pdf", self.root / "standard-out.pdf"
+        with fitz.open() as document:
+            document.new_page().insert_text((72, 72), "Precio 100", fontname="tibo", fontsize=12)
+            document.save(source)
+        inspection = self.processor.inspect(source)
+        page = inspection["pages"][0]
+        block = page["text_blocks"][0]
+        run = {key: block[key] for key in ("text", "font", "font_xref", "size", "color", "flags", "origin")}
+        manifest = {**self.manifest, "source": {"path": str(source), "fingerprint": inspection["fingerprint"]},
+                    "pages": [{**page, "kind": "source", "source_path": str(source)}],
+                    "objects": [{"id": "o", "page_id": page["id"], "type": "edit_text", "bounds": {**block["bounds"], "width": 300}, "z_index": 1, "style": {},
+                                 "payload": {"text": "Precio 250 €", "original_text": block["text"], "runs": [{**run, "text": "Precio 250 €"}], "original_runs": [run], "original_bounds": [block["bounds"]]}}]}
+        self.processor.export(source, output, manifest)
+        with fitz.open(output) as result:
+            span = next(s for b in result[0].get_text("dict")["blocks"] for line in b.get("lines", []) for s in line["spans"] if "250" in s["text"])
+            self.assertRegex(span["font"], "NimbusRoman-Bold|Times-Bold")
+
     def test_legacy_draft_with_stale_runs_keeps_edited_text(self):
         self.obj["payload"]["text"] = "Legacy change"
         self.obj["style"] = {"font_size": 11, "font_name": "helv"}

@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
-    QLineEdit,
     QStyle,
     QSizePolicy,
     QStackedWidget,
@@ -36,7 +35,7 @@ from ..processors.worker_thread import WorkerThread
 from ..utils.config import Config
 from ..utils.file_manager import OutputManager as FileManager
 from .widgets.drop_zone import FileDropZone
-from .widgets.operation_config import OperationConfigWidget
+from .widgets.operation_config import OperationConfigWidget, VideoLinksInput
 from .widgets.operation_selector import OperationSelectorScroll
 from .widgets.output_manager import OutputManager
 
@@ -197,12 +196,10 @@ class MainWindow(QMainWindow):
         automatic_layout.addLayout(button_row)
 
         youtube_row = QHBoxLayout()
-        youtube_row.addWidget(QLabel("URL del video:"))
-        self.youtube_url_input = QLineEdit()
-        self.youtube_url_input.setPlaceholderText("Pega aquí una URL de video compatible")
-        self.youtube_url_input.setClearButtonEnabled(True)
+        youtube_row.addWidget(QLabel("Enlaces de video:"))
+        self.youtube_url_input = VideoLinksInput()
         youtube_row.addWidget(self.youtube_url_input, 1)
-        self.youtube_url_button = QPushButton("Usar URL")
+        self.youtube_url_button = QPushButton("Configurar descarga")
         self.youtube_url_button.setObjectName("secondaryButton")
         self.youtube_url_button.setEnabled(False)
         youtube_row.addWidget(self.youtube_url_button)
@@ -243,7 +240,7 @@ class MainWindow(QMainWindow):
         directed_layout.addWidget(directed_hint)
         self.directed_operation_selector = OperationSelectorScroll()
         self.directed_operation_selector.setObjectName("directedOperationSelector")
-        self.directed_operation_selector.set_operations(OperationRegistry.all())
+        self.directed_operation_selector.set_operations([item for item in OperationRegistry.all() if not item.agent_only])
         directed_layout.addWidget(self.directed_operation_selector, 1)
 
         self.mode_pages.addWidget(automatic_page)
@@ -434,7 +431,9 @@ class MainWindow(QMainWindow):
         self.automatic_mode_radio.clicked.connect(lambda: self._set_workflow_mode("automatic"))
         self.directed_mode_radio.clicked.connect(lambda: self._set_workflow_mode("directed"))
         self.open_files_button.clicked.connect(self.open_files_dialog)
-        self.youtube_url_input.textChanged.connect(lambda text: self.youtube_url_button.setEnabled(bool(text.strip())))
+        self.youtube_url_input.textChanged.connect(
+            lambda: self.youtube_url_button.setEnabled(bool(self.youtube_url_input.toPlainText().strip()))
+        )
         self.youtube_url_button.clicked.connect(self.start_youtube_from_url)
         self.continue_button.clicked.connect(lambda: self._go_to(1))
         self.operation_back_button.clicked.connect(lambda: self._go_to(0))
@@ -499,16 +498,16 @@ class MainWindow(QMainWindow):
 
     def start_youtube_from_url(self) -> None:
         """Abre la configuración del descargador desde el modo automático."""
-        url = self.youtube_url_input.text().strip()
+        url = self.youtube_url_input.toPlainText().strip()
         if not url:
             return
         self.selected_definition = OperationRegistry.get("youtube_download")
         self.selected_files = []
         self.operation_config.set_definition(self.selected_definition)
         url_control = self.operation_config.controls.get("url")
-        if isinstance(url_control, QLineEdit):
-            url_control.setText(url)
-        self.config_files_label.setText("Fuente: URL del video")
+        if isinstance(url_control, VideoLinksInput):
+            url_control.setPlainText(url)
+        self.config_files_label.setText("Descarga desde enlaces")
         self._go_to(2)
 
     def _file_summary(self, files: Optional[List[Path]] = None) -> str:
@@ -632,6 +631,11 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage(status)
         self._go_to(4)
         self.current_worker = None
+        if errors := result.metadata.get("download_errors"):
+            QMessageBox.warning(
+                self, "Algunos enlaces no se descargaron",
+                "\n\n".join(f"{error['url']}\n{error['message']}" for error in errors),
+            )
 
     def on_operation_error(self, error_message: str) -> None:
         self.progress_bar.setVisible(False)

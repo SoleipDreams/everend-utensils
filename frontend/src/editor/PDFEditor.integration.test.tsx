@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => {
   const inspection = { path: "source.pdf", name: "source.pdf", fingerprint: "abc", pages: [{ id: "source-0", source_index: 0, width: 300, height: 400, rotation: 0, text_blocks: blocks, image_blocks: [] }], forms: [], signatures: [], fonts: [], images: [], metadata: {}, page_count: 1, image_count: 0, text_block_count: blocks.length, size: 100, table_of_contents: [], has_xfa: false, encrypted: false };
   return { inspection, startExport: vi.fn(async (..._args: unknown[]) => ({ ok: true })) };
 });
-vi.mock("../bridge", () => ({ authorizePdfPath: async (path: string) => path, readPdfBytes: async () => new Uint8Array([1]), requestBridge: async () => ({ ok: true, document: mocks.inspection }), startEditorExport: mocks.startExport, cancelOperation: vi.fn(), createRequestId: () => "request-id", openPath: vi.fn() }));
+vi.mock("../bridge", () => ({ authorizePdfPath: async (path: string) => path, readPdfBytes: async () => new Uint8Array([1]), requestBridge: async () => ({ ok: true, document: mocks.inspection }), startEditorExport: mocks.startExport, cancelOperation: vi.fn(), createRequestId: () => "request-id", openPath: vi.fn(), openFile: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ onCloseRequested: async () => () => {} }) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: async () => "output.pdf" }));

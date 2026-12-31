@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
 ProgressCallback = Callable[[int], None]
 StatusCallback = Callable[[str], None]
+ItemCallback = Callable[[Dict[str, Any]], None]
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,10 @@ class OperationDefinition:
     parameters: Tuple[str, ...] = ()
     dependency_hint: str = ""
     execution_mode: str = "batch"
+    # each: procesa cada archivo por separado; combine: une todos en un resultado; single: un solo archivo.
+    batch_mode: str = "single"
+    # Las operaciones para agentes se publican en MCP y CLI, pero no en el catálogo visual.
+    agent_only: bool = False
 
     def supports(self, files: List[Path]) -> bool:
         """Indica si todos los archivos y la cantidad son compatibles."""

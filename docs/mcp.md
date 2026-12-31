@@ -30,15 +30,65 @@ El puerto se puede cambiar desde la misma pestaña. El servidor escucha en `127.
 
 ## Herramientas expuestas
 
-El catálogo crea un MCP tool `run_<operation_id>` para cada operación por lotes del registro. El editor PDF interactivo no se expone. Los argumentos y sus validaciones se generan desde el catálogo; las rutas de entrada deben pertenecer a una carpeta aprobada.
+El catálogo crea un MCP tool `run_<operation_id>` para cada operación del registro. Los argumentos y sus validaciones se generan desde el catálogo; las rutas de entrada deben pertenecer a una carpeta aprobada.
 
 Herramientas compartidas:
 
 - `list_approved_folders`: muestra las carpetas aprobadas desde la app.
 - `list_approved_files`: lista rutas y metadatos dentro de una carpeta aprobada; no devuelve contenidos de archivos.
+- `inspect_pdf`: lee un PDF sin modificarlo. Devuelve páginas, medidas, texto y campos de formulario.
+- `wait_for_job`: espera a que un trabajo termine y devuelve su resultado.
 - `list_jobs`, `get_job` y `cancel_job`: consultan o cancelan trabajos de la cola local.
 
-Una operación devuelve un identificador de trabajo en cuanto entra a la cola. Consulta su estado con `get_job` o `list_jobs`; los estados guardados son `queued`, `running`, `completed`, `failed`, `cancelled` e `interrupted`.
+### Varios archivos en una llamada
+
+Las herramientas `run_*` aceptan una lista de rutas (`input_files`) o una carpeta aprobada (`input_folder`), con `pattern` y `recursive` opcionales:
+
+```json
+{ "input_folder": "C:\\Documentos\\Facturas", "pattern": "*.pdf", "recursive": true }
+```
+
+Las operaciones que trabajan archivo por archivo continúan aunque uno falle. La respuesta incluye `failed_files` con el motivo de cada fallo, y el trabajo solo termina como `failed` si no se pudo procesar ninguno.
+
+### Resultado y espera
+
+Cada llamada espera hasta 20 segundos (`wait_seconds`) y devuelve el resultado si el trabajo ya terminó. Si sigue en curso, devuelve su identificador y el campo `next_step` indica qué herramienta usar después. Los estados son `queued`, `running`, `completed`, `failed`, `cancelled` e `interrupted`.
+
+### Editar un PDF con instrucciones
+
+`run_edit_pdf` aplica una lista de ediciones a una copia. El original no se modifica. Conviene llamar antes a `inspect_pdf` para conocer el texto, los campos y las medidas.
+
+```json
+{
+  "input_files": ["C:\\Documentos\\contrato.pdf"],
+  "edits": [
+    { "action": "replace_text", "find": "ACME", "replace": "Everend" },
+    { "action": "redact", "find": "cuenta 0000" },
+    { "action": "fill_form", "fields": { "nombre": "Ana" } },
+    { "action": "document", "page_numbers": true }
+  ]
+}
+```
+
+Acciones disponibles: `replace_text`, `add_text`, `highlight`, `underline`, `strikeout`, `redact`, `add_image`, `add_note`, `add_link`, `fill_form`, `rotate_pages`, `delete_pages`, `arrange_pages` y `document`. Las páginas empiezan en 1 y se numeran según el original. Las coordenadas son puntos desde la esquina superior izquierda.
+
+`redact` elimina el contenido, no solo lo cubre. Se ejecuta antes que las demás ediciones, se comprueba en el archivo generado y falla si no encuentra el texto. No reconoce texto dentro de imágenes: en documentos escaneados hay que indicar el área.
+
+## Línea de comandos
+
+El comando `everend` ofrece las mismas operaciones a personas, scripts y agentes con acceso a una terminal. No usa la cola ni las carpetas aprobadas: trabaja con los permisos de quien lo ejecuta.
+
+```bash
+everend tools
+everend describe extract_images
+everend run extract_images ./facturas --recursive --set min_size=100 --output ./salida
+everend inspect contrato.pdf --json
+everend run edit_pdf contrato.pdf --params cambios.json --json
+```
+
+Con `--json`, la salida estándar contiene un único objeto JSON y el progreso va a la salida de errores. Desde el código fuente equivale a `python -m src.agent_cli`.
+
+Códigos de salida: `0` todo correcto, `1` la operación falló, `2` argumentos no válidos y `3` lote parcial, con algunos archivos fallidos.
 
 ## Archivos y cola
 
@@ -46,7 +96,7 @@ Una operación devuelve un identificador de trabajo en cuanto entra a la cola. C
 2. Usa **Autorizar carpeta** y selecciona una carpeta que contenga archivos de demostración u otros archivos que quieras procesar.
 3. Copia la ruta de salida configurada en **Resultados**; los MCP tools escriben en esa carpeta.
 4. Desde el cliente, llama primero a `list_approved_folders` y `list_approved_files` para descubrir entradas válidas.
-5. Ejecuta la herramienta deseada. El trabajo se añade a una cola persistente FIFO que permite un único trabajo activo entre la aplicación y los servidores MCP locales.
+5. Ejecuta la herramienta deseada, con archivos concretos o con una carpeta completa. El trabajo se añade a una cola persistente FIFO que permite un único trabajo activo entre la aplicación y los servidores MCP locales.
 
 El historial conserva parámetros, estado, rutas y resultados, no copias de los archivos. Cerrar la ventana la oculta en la bandeja y mantiene el motor disponible. Seleccionar **Salir** en el menú contextual detiene el motor; los trabajos pendientes o activos quedan marcados como interrumpidos y no se reanudan automáticamente al iniciar otra vez.
 

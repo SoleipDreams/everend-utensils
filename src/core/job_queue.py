@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional
 
 from .models import OperationRequest
 from .operation_service import OperationService
+from ..processors.pdf_edit_script import PDFEditScript
 from ..utils.config import Config
 from ..utils.file_manager import OutputManager
 
@@ -292,13 +293,23 @@ class JobStore:
         if not target.is_file():
             raise ValueError("La ruta aprobada debe señalar a un archivo existente.")
         for folder in self.list_approved_folders():
-            root = Path(folder["path"]).resolve(strict=True)
+            root = Path(folder["path"]).resolve()
             try:
                 target.relative_to(root)
             except ValueError:
                 continue
             return target
         raise PermissionError("El archivo no está dentro de una carpeta aprobada en Everend Utensils.")
+
+    def approved_directory(self, candidate: str | Path) -> Path:
+        target = Path(candidate).expanduser().resolve(strict=True)
+        if not target.is_dir():
+            raise ValueError("La ruta indicada no es una carpeta.")
+        for folder in self.list_approved_folders():
+            root = Path(folder["path"])
+            if root.exists() and target.is_relative_to(root.resolve()):
+                return target
+        raise PermissionError("La carpeta no está dentro de una carpeta aprobada en Everend Utensils.")
 
     def browse_approved_files(
         self,
@@ -307,7 +318,7 @@ class JobStore:
         recursive: bool = False,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
-        folders = {folder["id"]: Path(folder["path"]).resolve(strict=True) for folder in self.list_approved_folders()}
+        folders = {folder["id"]: Path(folder["path"]).resolve() for folder in self.list_approved_folders()}
         root = folders.get(folder_id)
         if root is None:
             raise KeyError("La carpeta aprobada ya no está disponible.")
@@ -423,6 +434,8 @@ class JobManager:
             input_files = job["input_files"]
             if job.get("approval_required"):
                 input_files = [str(self.store.approved_file(path)) for path in input_files]
+                for path in PDFEditScript.image_paths(job["parameters"].get("edits")):
+                    self.store.approved_file(path)
             request = OperationRequest(
                 job["operation_id"],
                 [Path(path) for path in input_files],
@@ -437,6 +450,9 @@ class JobManager:
             def status(message: str) -> None:
                 self._emit({"id": job_id, "type": "console", "ok": True, "message": message})
 
+            def item(event: dict[str, Any]) -> None:
+                self._emit({"id": job_id, "type": "item", "ok": True, **event})
+
             import contextlib
             import sys
 
@@ -446,6 +462,7 @@ class JobManager:
                     progress_callback=progress,
                     cancellation_token=token,
                     status_callback=status,
+                    item_callback=item,
                 )
             self.store.finish(
                 job_id,
@@ -500,6 +517,39 @@ class JobManager:
             self._worker.join(timeout=3)
 
 
+def _process_exists(pid: int) -> bool:
+    """Comprueba un proceso sin alterarlo.
+
+    En Windows, ``os.kill(pid, 0)`` envía Ctrl+C en lugar de consultar, por lo
+    que un segundo motor podía dar por muerto (o interrumpir) al que trabajaba.
+    """
+    if pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        return True
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    synchronize, access_denied, still_running = 0x00100000, 5, 0x102
+    handle = kernel32.OpenProcess(synchronize, False, pid)
+    if not handle:
+        return ctypes.get_last_error() == access_denied
+    try:
+        return kernel32.WaitForSingleObject(handle, 0) == still_running
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def recover_abandoned_jobs(store: JobStore) -> None:
     """Marca como interrumpidos los trabajos cuyo proceso propietario ya no existe."""
     for job in store.list_jobs(limit=500, status="running"):
@@ -508,9 +558,7 @@ def recover_abandoned_jobs(store: JobStore) -> None:
         owner_pid = row["owner_pid"] if row else None
         if owner_pid is None:
             continue
-        try:
-            os.kill(int(owner_pid), 0)
-        except (OSError, ValueError):
+        if not _process_exists(int(owner_pid)):
             with closing(store._connect()) as connection:
                 now = _now()
                 connection.execute(

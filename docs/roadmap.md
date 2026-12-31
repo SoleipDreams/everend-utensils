@@ -46,14 +46,29 @@ Antes de separar estas funciones, definir un registro local común de trabajo co
 
 ### PDF
 
-- OCR para hacer buscables los documentos escaneados.
-- Organizador de páginas para rotar, reordenar, borrar y extraer páginas o rangos concretos.
-- Redacción segura para eliminar permanentemente texto sensible, no solo cubrirlo visualmente.
-- Exportación de tablas de PDF a Excel.
+Hecho: organizador de páginas, rangos al dividir, censura permanente, búsqueda y reemplazo, edición de imágenes y opciones de documento.
+
+Pendiente, por orden sugerido:
+
+1. OCR para hacer buscables y editables los documentos escaneados.
+2. Proteger con contraseña y permisos desde el editor.
+3. Marcadores: crear, renombrar y ordenar.
+4. Modificar las anotaciones que ya existen en el PDF.
+5. Vista continua de páginas y varios documentos en pestañas.
+6. Comparar dos versiones de un documento.
+7. Exportación de tablas de PDF a Excel.
+8. Edición de vectores.
+
+Límites conocidos del editor:
+
+- Reemplazar texto vuelve a distribuir las líneas del párrafo. En MCP y en la CLI solo se reescribe la línea afectada cuando el texto cabe; falta llevarlo al editor visual.
+- La búsqueda no incluye los textos añadidos en la sesión.
+- Las imágenes incrustadas directamente en la página se pueden reemplazar o borrar, pero no mover.
+- La negrita o la cursiva no se aplica a una parte de un párrafo original.
+- La censura no reconoce texto dentro de imágenes: hay que marcar el área.
 
 ### Imágenes
 
-- Procesamiento por lotes para redimensionar, comprimir o convertir varias imágenes con los mismos ajustes.
 - Quitar o cambiar fondos con procesamiento local.
 - Limpiar metadatos EXIF antes de compartir una imagen.
 - Comparar la imagen original con el resultado de la mejora o el recorte.
@@ -62,7 +77,6 @@ Antes de separar estas funciones, definir un registro local común de trabajo co
 
 - Exportar transcripciones con marcas de tiempo a SRT y VTT.
 - Identificar hablantes y separar sus intervenciones.
-- Procesar varios audios en una cola.
 - Reducir ruido antes de transcribir.
 
 ### Video
@@ -86,7 +100,7 @@ Antes de separar estas funciones, definir un registro local común de trabajo co
 
 - Añadir rotación, filtros y metadatos de imagen al registro visible en la GUI.
 - Completar cobertura de pruebas para errores, cancelación y nombres de salida.
-- Añadir una CLI opcional para automatizar operaciones por lotes.
+- Traducir los textos nuevos de lotes y del editor a los ocho idiomas que aún los muestran en inglés.
 - Diseñar un sistema de plugins para que nuevas herramientas no requieran editar un único registro central.
 - Preparar publicaciones firmadas para Windows y builds reproducibles para macOS y Linux.
 

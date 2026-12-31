@@ -1,16 +1,20 @@
 """Servicio de aplicación para ejecutar operaciones sin depender de Qt."""
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable, List, Optional
+from tempfile import TemporaryDirectory
+from threading import Lock
+from typing import Any, Callable, List, Optional
 
-from .models import CancellationToken, OperationRequest, OperationResult, ProgressCallback, StatusCallback
+from .models import CancellationToken, ItemCallback, OperationRequest, OperationResult, ProgressCallback, StatusCallback
 from .operation_registry import OperationRegistry
 from ..processors.audio_processor import AudioProcessor
 from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
+from ..processors.pdf_edit_script import PDFEditScript
 from ..processors.video_downloader import VideoDownloader
-from ..processors.video_converter import VideoConverter
-from ..utils.file_manager import OutputManager as FileManager
+from ..processors.video_converter import AUDIO_OUTPUT_CODECS, VideoConverter
+from ..utils.file_manager import OutputManager as FileManager, available_folder, available_path
 
 
 class OperationService:
@@ -38,6 +42,7 @@ class OperationService:
         progress_callback: Optional[ProgressCallback] = None,
         cancellation_token: Optional[CancellationToken] = None,
         status_callback: Optional[StatusCallback] = None,
+        item_callback: Optional[ItemCallback] = None,
     ) -> OperationResult:
         token = cancellation_token or CancellationToken()
         definition = OperationRegistry.get(request.operation_id)
@@ -62,13 +67,15 @@ class OperationService:
         operation = request.operation_id
         params = request.parameters
         outputs: List[Path]
-        metadata = {"operation_id": operation, "label": definition.label}
+        metadata: dict[str, Any] = {"operation_id": operation, "label": definition.label}
 
         if operation == "youtube_download":
-            url = str(params.get("url", "")).strip()
+            urls = VideoDownloader.split_urls(str(params.get("url") or ""))
+            if not urls:
+                raise ValueError("Pega al menos un enlace de video para continuar.")
             quality = str(params.get("quality", "best"))
-            container = str(params.get("format", "mp4")).lower()
-            folder = self.file_manager.get_output_directory("video")
+            container = str(params.get("format", "mp4")).strip().lower().lstrip(".")
+            folder = self.file_manager.get_output_directory("audio" if container in AUDIO_OUTPUT_CODECS else "video")
 
             def report_youtube_progress(value: int) -> None:
                 self._report(progress_callback, max(10, min(99, int(value))))
@@ -76,161 +83,290 @@ class OperationService:
             def report_youtube_status(message: str) -> None:
                 self._report_status(status_callback, message)
 
-            result = self.youtube_processor.download_video(
-                url,
-                folder,
-                quality=quality,
-                container=container,
-                progress_callback=report_youtube_progress,
-                status_callback=report_youtube_status,
-                cancellation_checker=token.is_cancelled,
-            )
-            outputs = [Path(result["output_path"])]
-            metadata.update({key: value for key, value in result.items() if key != "output_path"})
-        elif operation == "convert_video":
-            container = str(params.get("container", "mp4")).strip().lower().lstrip(".")
-            profile = str(params.get("profile", "compatible")).strip().lower()
-            if container not in VideoConverter.OUTPUT_CONTAINERS:
-                raise ValueError(f"Contenedor de video no compatible: {container}")
-            if profile not in {"compatible", "editing"}:
-                raise ValueError(f"Perfil de video no compatible: {profile}")
-            if profile == "editing" and container != "mov":
-                raise ValueError("El perfil ProRes para edición requiere el contenedor MOV.")
-            outputs = []
-            total_files = len(files)
-            for file_index, input_file in enumerate(files):
-                token.raise_if_cancelled()
-                output = self.file_manager.get_output_path(
-                    "video",
-                    self.file_manager.generate_filename(input_file.stem, "convertido", f".{container}"),
+            if len(urls) == 1:
+                result = self.youtube_processor.download_video(
+                    urls[0],
+                    folder,
+                    quality=quality,
+                    container=container,
+                    progress_callback=report_youtube_progress,
+                    status_callback=report_youtube_status,
+                    cancellation_checker=lambda: token.is_cancelled,
                 )
-                suffix = 2
-                while output.exists():
-                    output = output.with_name(f"{output.stem}_{suffix}{output.suffix}")
-                    suffix += 1
-
-                def report_video_progress(value: int) -> None:
-                    file_progress = max(0, min(100, value)) / 100
-                    batch_progress = (file_index + file_progress) / total_files
-                    self._report(progress_callback, 10 + int(batch_progress * 88))
-
-                def report_video_status(message: str) -> None:
-                    self._report_status(status_callback, f"({file_index + 1}/{total_files}) {input_file.name}: {message}")
-
-                outputs.append(
-                    self.video_converter.convert_video(
-                        input_file,
-                        output,
-                        container=container,
-                        profile=profile,
-                        progress_callback=report_video_progress,
-                        status_callback=report_video_status,
-                        cancellation_checker=token.is_cancelled,
-                    )
+                outputs = [Path(result["output_path"])]
+                metadata.update({key: value for key, value in result.items() if key != "output_path"})
+            else:
+                outputs, errors = self._download_batch(
+                    urls, folder, quality, container, token, report_youtube_progress, report_youtube_status
                 )
-            metadata.update({"container": container, "profile": profile, "files_converted": len(outputs)})
+                metadata["download_errors"] = errors
         elif operation == "merge_pdfs":
-            output = self.file_manager.get_output_path("pdf", self.file_manager.generate_filename(files[0].stem, "fusionado", ".pdf"))
+            output = self._output("pdf", files[0].stem, "fusionado", ".pdf")
             outputs = [self.pdf_processor.merge_pdfs(files, output)]
-        elif operation == "split_pdf":
-            folder = self.file_manager.get_output_directory("pdf")
-            if self.file_manager.create_subfolders:
-                folder = folder / f"{files[0].stem}_dividido"
-            outputs = self.pdf_processor.split_pdf(files[0], folder, int(params.get("pages_per_file", 1)))
-        elif operation == "compress_pdf":
-            output = self.file_manager.get_output_path("pdf", self.file_manager.generate_filename(files[0].stem, "comprimido", ".pdf"))
-            outputs = [self.pdf_processor.compress_pdf(files[0], output)]
-        elif operation == "extract_text":
-            output = self.file_manager.get_output_path("text", self.file_manager.generate_filename(files[0].stem, "texto", ".txt"))
-            self.pdf_processor.extract_text(files[0], output)
-            outputs = [output]
-        elif operation == "extract_images":
-            folder = self.file_manager.get_output_directory("image")
-            if self.file_manager.create_subfolders:
-                folder = folder / f"{files[0].stem}_imagenes"
-            outputs = self.pdf_processor.extract_images(files[0], folder)
-        elif operation == "add_watermark":
-            text = str(params.get("watermark_text", "")).strip()
-            if not text:
-                raise ValueError("Escribe el texto de la marca de agua antes de continuar.")
-            output = self.file_manager.get_output_path("pdf", self.file_manager.generate_filename(files[0].stem, "marca_agua", ".pdf"))
-            outputs = [self.pdf_processor.add_watermark(files[0], output, text)]
-        elif operation == "pdf_to_word":
-            output = self.file_manager.get_output_path("word", self.file_manager.generate_filename(files[0].stem, "convertido", ".docx"))
-
-            def report_word_progress(value: int) -> None:
-                self._report(progress_callback, 10 + int(value * 0.88))
-
-            def report_word_status(message: str) -> None:
-                self._report_status(status_callback, message)
-
-            outputs = [
-                self.pdf_processor.pdf_to_word(
-                    files[0],
-                    output,
-                    progress_callback=report_word_progress,
-                    cancellation_token=token,
-                    status_callback=report_word_status,
-                )
-            ]
-        elif operation == "pdf_to_images":
-            folder = self.file_manager.get_output_directory("image")
-            if self.file_manager.create_subfolders:
-                folder = folder / f"{files[0].stem}_paginas"
-            outputs = self.image_processor.pdf_to_images(files[0], folder)
         elif operation == "images_to_pdf":
-            output = self.file_manager.get_output_path("pdf", self.file_manager.generate_filename("imagenes", "pdf", ".pdf"))
+            output = self._output("pdf", "imagenes", "pdf", ".pdf")
             outputs = [self.pdf_processor.images_to_pdf(files, output)]
-        elif operation == "resize_image":
-            output = self.file_manager.get_output_path("image", self.file_manager.generate_filename(files[0].stem, f"redimensionado_{params['width']}x{params['height']}", files[0].suffix))
-            outputs = [self.image_processor.resize_image(files[0], output, int(params["width"]), int(params["height"]))]
-        elif operation == "enhance_image":
-            scale = int(params.get("scale", 4))
-            tile_size = int(params.get("tile_size", 256))
-            output = self.file_manager.get_output_path(
-                "image",
-                self.file_manager.generate_filename(files[0].stem, f"mejorada_x{scale}", ".png"),
-            )
-
-            def report_image_progress(value: int) -> None:
-                self._report(progress_callback, 10 + int(value * 0.9))
-
-            outputs = [
-                self.image_processor.enhance_image(
-                    files[0],
-                    output,
-                    scale=scale,
-                    tile_size=tile_size,
-                    progress_callback=report_image_progress,
-                    cancellation_checker=token.is_cancelled,
-                )
-            ]
-        elif operation == "compress_image":
-            output = self.file_manager.get_output_path("image", self.file_manager.generate_filename(files[0].stem, f"comprimido_q{params['quality']}", files[0].suffix))
-            outputs = [self.image_processor.compress_image(files[0], output, int(params["quality"]))]
         elif operation == "crop_image":
-            output = self.file_manager.get_output_path("image", self.file_manager.generate_filename(files[0].stem, "recortado", files[0].suffix))
+            output = self._output("image", files[0].stem, "recortado", files[0].suffix)
             outputs = [self.image_processor.crop_image(files[0], output, int(params["x"]), int(params["y"]), int(params["width"]), int(params["height"]))]
-        elif operation == "convert_format":
-            image_format = str(params["format"])
-            extension = str(params.get("extension", f".{image_format.lower()}"))
-            output = self.file_manager.get_output_path("image", self.file_manager.generate_filename(files[0].stem, "convertido", extension))
-            outputs = [self.image_processor.convert_format(files[0], output, image_format)]
-        elif operation == "audio_to_text":
-            output = self.file_manager.get_output_path("text", self.file_manager.generate_filename(files[0].stem, "transcrito", ".txt"))
-            result = self.audio_processor.transcribe_audio(files[0], output, str(params.get("language", "es")), str(params.get("model", "base")))
-            outputs = [Path(result["output_path"])]
-            metadata.update({
-                "text": result.get("text", ""),
-                "language": result.get("language", params.get("language", "es")),
-                "segments": result.get("segments", 0),
-            })
+        elif definition.batch_mode == "each":
+            self._validate_parameters(operation, params)
+            outputs = self._run_each(files, operation, params, metadata, token, progress_callback, status_callback, item_callback)
         else:
             raise ValueError(f"La operación «{operation}» aún no está implementada.")
 
         token.raise_if_cancelled()
         self._report(progress_callback, 100)
         return OperationResult(outputs, metadata)
+
+    def _output(self, kind: str, stem: str, suffix: str, extension: str) -> Path:
+        """Ruta libre: dos entradas con el mismo nombre nunca se pisan entre sí."""
+        return available_path(self.file_manager.get_output_path(kind, self.file_manager.generate_filename(stem, suffix, extension)))
+
+    def _output_folder(self, kind: str, name: str) -> Path:
+        folder = self.file_manager.get_output_directory(kind)
+        return available_folder(folder / name) if self.file_manager.create_subfolders else folder
+
+    @staticmethod
+    def _validate_parameters(operation: str, params: dict[str, Any]) -> None:
+        """Detecta ajustes no válidos una sola vez, antes de tocar el primer archivo."""
+        if operation == "add_watermark" and not str(params.get("watermark_text", "")).strip():
+            raise ValueError("Escribe el texto de la marca de agua antes de continuar.")
+        if operation == "split_pdf" and not str(params.get("page_ranges") or "").strip() and int(params.get("pages_per_file") or 1) < 1:
+            raise ValueError("Las páginas por archivo deben ser 1 o más.")
+        if operation == "compress_pdf" and params.get("compression", "balanced") not in PDFProcessor.COMPRESSION_LEVELS:
+            raise ValueError(f"Nivel de compresión no compatible: {params.get('compression')}")
+        if operation == "pdf_to_images" and not 36 <= int(params.get("dpi") or 200) <= 1200:
+            raise ValueError("La resolución debe estar entre 36 y 1200 DPI.")
+        if operation == "edit_pdf":
+            PDFEditScript.validate(params.get("edits"))
+        if operation == "convert_video":
+            container = str(params.get("container", "mp4")).strip().lower().lstrip(".")
+            profile = str(params.get("profile", "compatible")).strip().lower()
+            if container not in AUDIO_OUTPUT_CODECS and container not in VideoConverter.OUTPUT_CONTAINERS:
+                raise ValueError(f"Formato de salida no compatible: {container}")
+            if profile not in {"compatible", "editing"}:
+                raise ValueError(f"Perfil de video no compatible: {profile}")
+            if profile == "editing" and container != "mov":
+                raise ValueError("El perfil ProRes para edición requiere el contenedor MOV.")
+
+    def _run_each(
+        self,
+        files: list[Path],
+        operation: str,
+        params: dict[str, Any],
+        metadata: dict[str, Any],
+        token: CancellationToken,
+        progress_callback: Optional[ProgressCallback],
+        status_callback: Optional[StatusCallback],
+        item_callback: Optional[ItemCallback],
+    ) -> list[Path]:
+        """Aplica la operación archivo por archivo; un fallo no detiene a los demás."""
+        total = len(files)
+        items: list[dict[str, Any]] = []
+        outputs: list[Path] = []
+        errors: list[Exception] = []
+        shared_folder: Optional[Path] = None
+        if operation in {"extract_images", "pdf_to_images"} and not params.get("group_by_file", True):
+            name = self.file_manager.generate_filename("lote", "imagenes" if operation == "extract_images" else "paginas", ".x")[:-2]
+            shared_folder = self._output_folder("image", name)
+
+        def publish(index: int, item: dict[str, Any]) -> None:
+            if item_callback:
+                item_callback({"index": index, "total": total, "file": item["input"], **{key: value for key, value in item.items() if key != "input"}})
+
+        for index, source in enumerate(files):
+            token.raise_if_cancelled()
+            item: dict[str, Any] = {"input": str(source), "status": "running", "output_files": [], "error": None}
+            publish(index, item)
+
+            def report_progress(value: int) -> None:
+                done = (index + max(0, min(100, int(value))) / 100) / total
+                self._report(progress_callback, 10 + int(done * 88))
+
+            def report_status(message: str) -> None:
+                prefix = f"({index + 1}/{total}) {source.name}: " if total > 1 else ""
+                self._report_status(status_callback, prefix + message)
+
+            try:
+                produced, details = self._process_file(source, operation, params, token, report_progress, report_status, shared_folder)
+                token.raise_if_cancelled()
+                item.update(status="completed", output_files=[str(path) for path in produced], **details)
+                outputs.extend(produced)
+                if total == 1:
+                    metadata.update(details)
+            except Exception as exc:  # noqa: BLE001 - el lote continúa y conserva cada error
+                token.raise_if_cancelled()
+                item.update(status="failed", error=str(exc))
+                errors.append(exc)
+                report_status(f"No se pudo procesar: {exc}")
+            items.append(item)
+            publish(index, item)
+            report_progress(100)
+
+        if len(errors) == total:
+            if total == 1:
+                raise errors[0]
+            raise RuntimeError("No se pudo procesar ningún archivo.\n" + "\n".join(f"{Path(item['input']).name}: {item['error']}" for item in items))
+        metadata.update({"items": items, "failed_count": len(errors), "completed_count": total - len(errors)})
+        return outputs
+
+    def _process_file(
+        self,
+        source: Path,
+        operation: str,
+        params: dict[str, Any],
+        token: CancellationToken,
+        report_progress: ProgressCallback,
+        report_status: StatusCallback,
+        shared_folder: Optional[Path],
+    ) -> tuple[list[Path], dict[str, Any]]:
+        """Procesa un archivo y devuelve sus resultados y detalles serializables."""
+        if operation == "convert_video":
+            container = str(params.get("container", "mp4")).strip().lower().lstrip(".")
+            profile = str(params.get("profile", "compatible")).strip().lower()
+            output = self._output("audio" if container in AUDIO_OUTPUT_CODECS else "video", source.stem, "convertido", f".{container}")
+            result = self.video_converter.convert_video(
+                source,
+                output,
+                container=container,
+                profile=profile,
+                progress_callback=report_progress,
+                status_callback=report_status,
+                cancellation_checker=lambda: token.is_cancelled,
+            )
+            return [result], {"container": container, "profile": profile}
+        if operation == "split_pdf":
+            folder = self._output_folder("pdf", f"{source.stem}_dividido")
+            return self.pdf_processor.split_pdf(source, folder, int(params.get("pages_per_file") or 1), str(params.get("page_ranges") or "")), {}
+        if operation == "compress_pdf":
+            output = self._output("pdf", source.stem, "comprimido", ".pdf")
+            result = self.pdf_processor.compress_pdf(source, output, str(params.get("compression", "balanced")))
+            return [result], {"original_bytes": source.stat().st_size, "result_bytes": result.stat().st_size}
+        if operation == "extract_text":
+            output = self._output("text", source.stem, "texto", ".txt")
+            text = self.pdf_processor.extract_text(source, output)
+            return [output], {} if text.strip() else {"note": "El PDF no contiene texto seleccionable; puede estar escaneado."}
+        if operation == "extract_images":
+            folder = shared_folder or self._output_folder("image", f"{source.stem}_imagenes")
+            found = self.pdf_processor.extract_images(
+                source,
+                folder,
+                skip_duplicates=bool(params.get("skip_duplicates", True)),
+                min_size=int(params.get("min_size") or 0),
+            )
+            return found, {"image_count": len(found), **({} if found else {"note": "No se encontraron imágenes incrustadas con estos ajustes."})}
+        if operation == "add_watermark":
+            output = self._output("pdf", source.stem, "marca_agua", ".pdf")
+            return [self.pdf_processor.add_watermark(source, output, str(params["watermark_text"]).strip())], {}
+        if operation == "pdf_to_word":
+            output = self._output("word", source.stem, "convertido", ".docx")
+            return [
+                self.pdf_processor.pdf_to_word(
+                    source,
+                    output,
+                    progress_callback=report_progress,
+                    cancellation_token=token,
+                    status_callback=report_status,
+                )
+            ], {}
+        if operation == "pdf_to_images":
+            folder = shared_folder or self._output_folder("image", f"{source.stem}_paginas")
+            return self.image_processor.pdf_to_images(source, folder, dpi=int(params.get("dpi") or 200)), {}
+        if operation == "resize_image":
+            width, height = int(params["width"]), int(params["height"])
+            output = self._output("image", source.stem, f"redimensionado_{width}x{height}", source.suffix)
+            return [self.image_processor.resize_image(source, output, width, height)], {}
+        if operation == "enhance_image":
+            scale = int(params.get("scale", 4))
+            output = self._output("image", source.stem, f"mejorada_x{scale}", ".png")
+            return [
+                self.image_processor.enhance_image(
+                    source,
+                    output,
+                    scale=scale,
+                    tile_size=int(params.get("tile_size", 256)),
+                    progress_callback=report_progress,
+                    cancellation_checker=lambda: token.is_cancelled,
+                )
+            ], {}
+        if operation == "compress_image":
+            quality = int(params.get("quality", 85))
+            output = self._output("image", source.stem, f"comprimido_q{quality}", source.suffix)
+            return [self.image_processor.compress_image(source, output, quality)], {}
+        if operation == "convert_format":
+            image_format = str(params["format"])
+            extension = str(params.get("extension") or f".{image_format.lower()}")
+            output = self._output("image", source.stem, "convertido", extension)
+            return [self.image_processor.convert_format(source, output, image_format)], {}
+        if operation == "audio_to_text":
+            output = self._output("text", source.stem, "transcrito", ".txt")
+            result = self.audio_processor.transcribe_audio(source, output, str(params.get("language", "es")), str(params.get("model", "base")))
+            return [Path(result["output_path"])], {
+                "text": result.get("text", ""),
+                "language": result.get("language", params.get("language", "es")),
+                "segments": result.get("segments", 0),
+            }
+        if operation == "edit_pdf":
+            output = self._output("pdf", source.stem, "editado", ".pdf")
+            details = PDFEditScript().apply(source, output, params["edits"], progress_callback=report_progress, cancellation_token=token)
+            return [output], details
+        raise ValueError(f"La operación «{operation}» aún no está implementada.")
+
+    def _download_batch(
+        self,
+        urls: list[str],
+        folder: Path,
+        quality: str,
+        container: str,
+        token: CancellationToken,
+        report_progress: ProgressCallback,
+        report_status: StatusCallback,
+    ) -> tuple[list[Path], list[dict[str, str]]]:
+        folder.mkdir(parents=True, exist_ok=True)
+        progress = [0] * len(urls)
+        progress_lock = Lock()
+
+        def download(entry: tuple[int, str]) -> tuple[Optional[Path], Optional[dict[str, str]]]:
+            index, url = entry
+            token.raise_if_cancelled()
+
+            def update_progress(value: int) -> None:
+                with progress_lock:
+                    progress[index] = max(progress[index], min(100, int(value)))
+                    report_progress(10 + int(89 * sum(progress) / (100 * len(urls))))
+
+            def update_status(message: str) -> None:
+                report_status(f"({index + 1}/{len(urls)}) {message}")
+
+            try:
+                with TemporaryDirectory(dir=folder) as workspace:
+                    result = self.youtube_processor.download_video(
+                        url,
+                        Path(workspace),
+                        quality=quality,
+                        container=container,
+                        progress_callback=update_progress,
+                        status_callback=update_status,
+                        cancellation_checker=lambda: token.is_cancelled,
+                    )
+                    token.raise_if_cancelled()
+                    output = VideoDownloader.publish_download(Path(result["output_path"]), folder)
+                return output, None
+            except Exception as exc:
+                token.raise_if_cancelled()
+                update_status(f"No se pudo descargar {url}: {exc}")
+                return None, {"url": url, "message": str(exc)}
+            finally:
+                update_progress(100)
+
+        with ThreadPoolExecutor(max_workers=min(3, len(urls))) as executor:
+            results = list(executor.map(download, enumerate(urls)))
+        outputs = [path for path, _ in results if path is not None]
+        errors = [error for _, error in results if error is not None]
+        if not outputs:
+            raise RuntimeError("\n".join(f"{error['url']}: {error['message']}" for error in errors))
+        return outputs, errors
 
     @staticmethod
     def _report(callback: Optional[ProgressCallback], value: int) -> None:
