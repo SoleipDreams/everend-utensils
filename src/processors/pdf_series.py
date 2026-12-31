@@ -455,7 +455,8 @@ def _preview(series: Series, row: tuple[int, list[str]], token: Any) -> dict[str
             details = series.template.fill(series.values(row), output, token)
         except Exception as exc:  # noqa: BLE001 - la persona ve el motivo junto a la fila
             token.raise_if_cancelled()
-            return {"error": _reason(exc), "pictures": [], "warnings": []}
+            code, message = _reason(exc)
+            return {"error": {"code": code, "message": message}, "pictures": [], "warnings": []}
         changed = sorted({page for key, slot in series.template.slots.items() if series.matching[key] is not None for page in slot.pages})[:3]
         pictures = []
         with fitz.open(str(output)) as document:
@@ -464,18 +465,18 @@ def _preview(series: Series, row: tuple[int, list[str]], token: Any) -> dict[str
                 zoom = min(2.0, 1100 / max(page.rect.width, page.rect.height, 1))
                 pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
                 pictures.append({"page": number, "width": pixmap.width, "height": pixmap.height, "data_uri": "data:image/png;base64," + base64.b64encode(pixmap.tobytes("png")).decode("ascii")})
-        return {"pictures": pictures, "warnings": [_MESSAGES.get(code, "conviene revisar el resultado") for code in details["warnings"]]}
+        return {"pictures": pictures, "warnings": [{"code": code, "message": _MESSAGES.get(code, "conviene revisar el resultado")} for code in details["warnings"]]}
 
 
-def _reason(error: Exception) -> str:
-    """Motivo de un fallo sin el texto de la fila, que algunos mensajes del motor citan."""
+def _reason(error: Exception) -> tuple[str, str]:
+    """Código y motivo de un fallo sin el texto de la fila, que algunos mensajes del motor citan."""
     if "no cabe" in str(error):
-        return "Un texto no cabe en su sitio ni con letra más pequeña. Deja más espacio en la plantilla o acorta el dato."
+        return "no_fit", "Un texto no cabe en su sitio ni con letra más pequeña. Deja más espacio en la plantilla o acorta el dato."
     if "no contiene estos caracteres" in str(error) or "tampoco contiene" in str(error):
-        return "Ninguna fuente disponible tiene algunas letras de esta fila."
+        return "letters", "Ninguna fuente disponible tiene algunas letras de esta fila."
     if isinstance(error, OSError):
-        return f"No se pudo guardar el documento: {error.strerror or 'revisa el espacio y los permisos'}."
-    return "No se pudo rellenar la plantilla con esta fila."
+        return "save", f"No se pudo guardar el documento: {error.strerror or 'revisa el espacio y los permisos'}."
+    return "failed", "No se pudo rellenar la plantilla con esta fila."
 
 
 def run_series(template: Path, params: dict[str, Any], choose_folder: Callable[[], Path], report: Callable[[int], None], status: Callable[[str], None], token: Any) -> tuple[list[Path], dict[str, Any]]:
@@ -502,7 +503,8 @@ def run_series(template: Path, params: dict[str, Any], choose_folder: Callable[[
                 done.append((row[0], target))
             except Exception as exc:  # noqa: BLE001 - las demás filas continúan
                 token.raise_if_cancelled()
-                item.update(status="failed", error=_reason(exc))
+                code, message = _reason(exc)
+                item.update(status="failed", code=code, error=message)
             items.append(item)
             report(int(95 * (position + 1) / total))
         if not done:
@@ -519,10 +521,12 @@ def run_series(template: Path, params: dict[str, Any], choose_folder: Callable[[
     messages = [f"{_rows(rows)}: {_MESSAGES.get(code, 'conviene revisar el resultado')}." for code, rows in warnings.items()]
     if empty:
         messages.append(f"{_rows(sorted({entry['row'] for entry in empty}))}: hay celdas vacías o sin valor, y ese dato quedó en blanco.")
+    # La aplicación traduce los avisos por su código; ``warnings`` es para MCP y la línea de comandos.
+    notices = [{"code": code, "rows": rows} for code, rows in warnings.items()] + ([{"code": "empty", "rows": sorted({entry["row"] for entry in empty})}] if empty else [])
     failed = sum(item["status"] == "failed" for item in items)
     return outputs, {
         **removal_details(removed), "warnings": [*messages, *(removal_details(removed).get("warnings") or [])],
-        "items": items, "failed_count": failed, "completed_count": total - failed, "documents": len(done),
+        "notices": notices, "items": items, "failed_count": failed, "completed_count": total - failed, "documents": len(done),
     }
 
 
