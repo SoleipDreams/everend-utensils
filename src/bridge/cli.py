@@ -562,10 +562,11 @@ def main() -> None:
         position = arguments.index("--mcp")
         mcp_main(arguments[position + 1 :])
         return
-    # Tauri/Rust lee stdout como UTF-8. En Windows el stream heredado puede
-    # usar la página de códigos de la consola y romper el JSON con acentos.
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+    # Tauri/Rust escribe y lee UTF-8. En Windows los streams heredados pueden
+    # usar la página de códigos del sistema y dañar las rutas con acentos.
+    for stream in (sys.stdin, sys.stdout):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     server = BridgeServer()
     server.emit({"protocol_version": 1, "type": "ready"})
     try:

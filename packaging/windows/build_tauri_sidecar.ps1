@@ -5,18 +5,18 @@ $PythonExecutable = Join-Path $RepositoryRoot ".venv\Scripts\python.exe"
 $BuildRoot = Join-Path $RepositoryRoot "output\sidecar-build"
 $WorkDirectory = Join-Path $BuildRoot "work"
 $SpecDirectory = Join-Path $BuildRoot "spec"
-$BinaryDirectory = Join-Path $RepositoryRoot "src-tauri\binaries"
-$TargetBinary = Join-Path $BinaryDirectory "everend-bridge-x86_64-pc-windows-msvc.exe"
+# Carpeta que src-tauri\tauri.installer.conf.json copia como bridge\ en la aplicación.
+$TargetBinary = Join-Path $BuildRoot "everend-bridge\everend-bridge.exe"
 
 if (-not (Test-Path -LiteralPath $PythonExecutable -PathType Leaf)) {
     throw "Create the project virtual environment before building the sidecar: $PythonExecutable"
 }
 
-New-Item -ItemType Directory -Force -Path $BuildRoot, $WorkDirectory, $SpecDirectory, $BinaryDirectory | Out-Null
+New-Item -ItemType Directory -Force -Path $BuildRoot, $WorkDirectory, $SpecDirectory | Out-Null
 
 & $PythonExecutable -m PyInstaller `
     --noconfirm `
-    --onefile `
+    --onedir `
     --name "everend-bridge" `
     --distpath $BuildRoot `
     --workpath $WorkDirectory `
@@ -28,6 +28,10 @@ New-Item -ItemType Directory -Force -Path $BuildRoot, $WorkDirectory, $SpecDirec
     --hidden-import mcp.server.lowlevel `
     --hidden-import mcp.server.streamable_http `
     --hidden-import uvicorn `
+    --hidden-import whisper `
+    --collect-all whisper `
+    --hidden-import pydub `
+    --hidden-import pyperclip `
     --hidden-import imageio_ffmpeg `
     --hidden-import yt_dlp `
     --collect-all yt_dlp `
@@ -44,5 +48,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller could not build everend-bridge."
 }
 
-Copy-Item -LiteralPath (Join-Path $BuildRoot "everend-bridge.exe") -Destination $TargetBinary -Force
+if (-not (Test-Path -LiteralPath $TargetBinary -PathType Leaf)) {
+    throw "PyInstaller did not produce $TargetBinary"
+}
 Write-Host "Tauri sidecar ready: $TargetBinary"

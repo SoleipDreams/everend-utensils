@@ -29,9 +29,6 @@
     "active": true,
     "targets": "all",
     "category": "Utility",
-    "externalBin": [
-      "binaries/everend-bridge"
-    ],
     "resources": {
       "../LICENSE": "LICENSE",
       "../LICENSE.MIT": "LICENSE.MIT",

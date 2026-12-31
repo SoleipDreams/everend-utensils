@@ -15,14 +15,9 @@ $PortableBridgeBuildRoot = Join-Path $RepositoryRoot "output\portable-bridge-bui
 $PortableAddonRoot = Join-Path $RepositoryRoot "output\portable-addons"
 
 if (-not $SkipBuild) {
-    & (Join-Path $RepositoryRoot "packaging\windows\build_tauri_sidecar.ps1")
-    if ($LASTEXITCODE -ne 0) {
-        throw "No se pudo construir el sidecar Python."
-    }
-
     Push-Location $RepositoryRoot
     try {
-        & pnpm tauri build
+        & pnpm tauri build --no-bundle
         if ($LASTEXITCODE -ne 0) {
             throw "No se pudo construir la aplicación Tauri."
         }

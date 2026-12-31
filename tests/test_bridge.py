@@ -2,6 +2,9 @@
 
 import io
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +17,25 @@ from src.bridge.protocol import list_image_formats, list_tools, validate_files
 
 
 class BridgeProtocolTests(unittest.TestCase):
+    def test_requests_are_read_as_utf8_whatever_the_system_code_page(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as folder:
+            document = Path(folder) / "informe año 日本.pdf"
+            document.write_bytes(b"%PDF-1.4")
+            request = {"id": "utf8", "command": "validate_files", "operation_id": "extract_text", "input_files": [str(document)]}
+            environment = {**os.environ, "LOCALAPPDATA": folder, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+            completed = subprocess.run(
+                [sys.executable, "-m", "src.bridge.cli"],
+                input=(json.dumps(request, ensure_ascii=False) + "\n").encode("utf-8"),
+                capture_output=True,
+                cwd=root,
+                env=environment,
+                timeout=60,
+            )
+        replies = [json.loads(line) for line in completed.stdout.decode("utf-8").splitlines()]
+        result = next(reply for reply in replies if reply.get("id") == "utf8")
+        self.assertTrue(result.get("valid"), result)
+
     def test_list_tools_exposes_complete_catalog(self):
         tools = list_tools()
         operation_ids = {tool["operation_id"] for tool in tools}

@@ -34,10 +34,12 @@ El instalador no descarga Python, FFmpeg ni el modelo de Whisper. FFmpeg se incl
 .\packaging\windows\build_tauri_sidecar.ps1
 pnpm install
 pnpm --dir frontend install
-pnpm tauri build
+pnpm tauri build --config src-tauri/tauri.installer.conf.json
 ```
 
-El primer comando genera `src-tauri/binaries/everend-bridge-x86_64-pc-windows-msvc.exe`. Tauri lo incluye como `externalBin`, junto con las licencias y avisos de terceros. `yt-dlp` se incorpora al sidecar porque está instalado en `.venv` durante el build; la aplicación instalada no necesita una instalación local de Python ni de `yt-dlp`.
+El primer comando genera la carpeta `output/sidecar-build/everend-bridge/`. La configuración `tauri.installer.conf.json` la incluye como `bridge/`, ya descomprimida para que la aplicación abra rápido, junto con las licencias y avisos de terceros. `yt-dlp` se incorpora al sidecar porque está instalado en `.venv` durante el build; la aplicación instalada no necesita una instalación local de Python ni de `yt-dlp`.
+
+El instalador queda en `src-tauri/target/release/bundle/nsis/`.
 
 ## Build portable
 

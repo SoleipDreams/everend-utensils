@@ -16,6 +16,11 @@
 - **Tablas a Excel:** guarda cada tabla en una hoja, también en documentos escaneados después del OCR.
 - **Proteger PDF** y **Quitar contraseña:** cifrado AES-256 y permisos. Las contraseñas no se guardan en el historial.
 
+### Aplicación instalada
+
+- Los archivos y carpetas con tildes, «ñ» u otros alfabetos en su nombre se abren correctamente.
+- El motor se instala descomprimido, así que la aplicación ya no espera a que se extraiga en cada inicio.
+
 ### Editor PDF
 
 - La censura elimina el texto, los píxeles, los vectores, las anotaciones y los valores de formulario que cubre.
