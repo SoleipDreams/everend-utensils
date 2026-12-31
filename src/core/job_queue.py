@@ -21,7 +21,7 @@ from ..utils.file_manager import OutputManager
 
 JOB_STATES = ("queued", "running", "completed", "failed", "cancelled", "interrupted")
 # Estos parámetros nunca se escriben en disco: solo viven en el proceso que los recibió.
-SECRET_PARAMETERS = frozenset({"password"})
+SECRET_PARAMETERS = frozenset({"password", "private_words"})
 JobEventCallback = Callable[[dict[str, Any]], None]
 
 

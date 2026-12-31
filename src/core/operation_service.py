@@ -13,6 +13,7 @@ from ..processors.audio_processor import AudioProcessor
 from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
 from ..processors.pdf_tools import PDFTools
+from ..processors.pdf_privacy import redact_personal_data, validate_redaction
 from ..processors.pdf_edit_script import PDFEditScript, review_for_agent
 from ..processors.pdf_signature import inspect_signatures, removal_details
 from ..processors.video_downloader import VideoDownloader
@@ -164,6 +165,8 @@ class OperationService:
             raise ValueError("La resolución debe estar entre 36 y 1200 DPI.")
         if operation in {"protect_pdf", "unlock_pdf"} and not str(params.get("password") or ""):
             raise ValueError("Escribe la contraseña para continuar.")
+        if operation == "redact_personal_data":
+            validate_redaction(params)
         if operation == "edit_pdf":
             PDFEditScript.validate(params.get("edits"))
         if operation == "convert_video":
@@ -353,6 +356,8 @@ class OperationService:
             output = self._output("pdf", source.stem, "protegido", ".pdf")
             permissions = {name: bool(params.get(name, name == "allow_print")) for name in ("allow_print", "allow_copy", "allow_modify")}
             return [PDFTools.protect_pdf(source, output, str(params["password"]), **permissions)], {}
+        if operation == "redact_personal_data":
+            return redact_personal_data(source, lambda stem: self._output("pdf", stem, "sin_datos", ".pdf"), params, report_progress, token)
         if operation == "unlock_pdf":
             output = self._output("pdf", source.stem, "sin_clave", ".pdf")
             return [PDFTools.unlock_pdf(source, output, str(params["password"]))], {}

@@ -5,6 +5,7 @@ from typing import Any, Callable, Optional
 
 from .models import CancellationToken, ProgressCallback
 from .operation_registry import OperationRegistry
+from ..processors.pdf_privacy import plan_personal_data
 
 
 Planner = Callable[[list[Path], dict[str, Any], ProgressCallback, CancellationToken], dict[str, Any]]
@@ -12,7 +13,9 @@ Planner = Callable[[list[Path], dict[str, Any], ProgressCallback, CancellationTo
 
 def _planners() -> dict[str, Planner]:
     """Una entrada por cada operación declarada con ``review=True``."""
-    return {}
+    return {
+        "redact_personal_data": plan_personal_data,
+    }
 
 
 def plan_operation(
