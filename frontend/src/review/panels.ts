@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import type { Language } from "../i18n";
+import ScanPanel from "./scan/ScanPanel";
 
 export type ReviewPanelProps = {
   files: string[];
@@ -12,4 +13,6 @@ export type ReviewPanelProps = {
 };
 
 /** Tools that show a proposal in place of the usual settings. */
-export const reviewPanels: Record<string, ComponentType<ReviewPanelProps> | undefined> = {};
+export const reviewPanels: Record<string, ComponentType<ReviewPanelProps> | undefined> = {
+  scan_photos: ScanPanel,
+};
