@@ -28,6 +28,11 @@ LIGATURES = {"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\
 _EQUIVALENTS = {" ": "\u00a0", "\u00a0": " ", "-": "\u2010\u2011\u00ad", "\u2010": "-", "\u2011": "-\u2010", "\u00ad": "-"}
 
 
+def page_number(page: fitz.Page) -> int:
+    """Number to show for a page, from 1. A preview holds a single page and knows how many come before it."""
+    return getattr(page.parent, "pages_before", 0) + page.number + 1
+
+
 @dataclass
 class Face:
     """A font that can write text: the bytes that draw each character and their width for size 1."""

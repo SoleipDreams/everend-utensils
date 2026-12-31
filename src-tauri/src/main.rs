@@ -473,7 +473,8 @@ fn request_from_bridge(app: Option<&AppHandle>, request: Value) -> Result<Bridge
     }
 }
 
-#[tauri::command]
+// Fuera del hilo principal: una vista previa o un análisis largo no detienen la ventana ni otras solicitudes.
+#[tauri::command(async)]
 fn bridge_request(
     app: AppHandle,
     state: State<'_, PersistentBridge>,

@@ -423,14 +423,16 @@ class PDFEditScript:
         runs: list[dict[str, Any]] = []
         line = 0
         previous: Optional[dict[str, Any]] = None
+        # Las líneas centradas o a la derecha se cortaron a propósito: se conservan sus saltos.
+        separator = "\n" if blocks[0].get("alignment") in {"center", "right"} else " "
         for block in blocks:
             # Las letras unidas se separan para poder encontrarlas.
             text = "".join(LIGATURES.get(character, character) for character in block["text"])
             joined = False
-            if previous is not None and abs(block["origin"][1] - previous["origin"][1]) > block["size"] * 0.5:
+            if previous is not None and abs(block["origin"][1] - previous["origin"][1]) > max(block["size"], previous["size"]) * 0.6:
                 line += 1
                 if not runs[-1]["text"].endswith((" ", "-")) and not text.startswith(" "):
-                    text = " " + text
+                    text = separator + text
                     joined = True
             runs.append({"text": text, "font": block["font"], "font_xref": block["font_xref"], "size": block["size"], "color": block["color"], "flags": block["flags"], "origin": list(block["origin"]), "line": line, "joined": joined})
             previous = block
@@ -496,6 +498,13 @@ class PDFEditScript:
             fitz.get_text_length(runs[at]["text"], fontsize=blocks[at]["size"]) - fitz.get_text_length(original[at]["text"], fontsize=blocks[at]["size"])
             for at in positions
         )
+        alignment = blocks[0].get("alignment")
+        if alignment in {"center", "right"}:
+            # Crece hacia los dos lados, o solo hacia la izquierda.
+            start = min(bounds["x"] for bounds in line)
+            left = PDFEditScript._left_limit(page, blocks[positions[0]]["paragraph_id"], line)
+            right = PDFEditScript._right_limit(page, blocks[positions[0]]["paragraph_id"], line)
+            return start - growth >= left if alignment == "right" else start - growth / 2 >= left and end + growth / 2 <= right
         edge = max(block["bounds"]["x"] + block["bounds"]["width"] for block in blocks)
         slack = 2 * max(blocks[at]["size"] for at in positions)
         return end + growth <= min(edge + slack, PDFEditScript._right_limit(page, blocks[positions[0]]["paragraph_id"], line))
@@ -508,10 +517,17 @@ class PDFEditScript:
         others = [block["bounds"] for block in page["text_blocks"] if block["paragraph_id"] != paragraph]
         return min([page["width"] - min(24.0, x0), *(b["x"] - 4 for b in others if b["x"] >= x1 and b["y"] < y1 and b["y"] + b["height"] > y0)])
 
+    @staticmethod
+    def _left_limit(page: dict[str, Any], paragraph: int, area: list[dict[str, float]]) -> float:
+        x0 = min(b["x"] for b in area)
+        y0, y1 = min(b["y"] for b in area), max(b["y"] + b["height"] for b in area)
+        others = [block["bounds"] for block in page["text_blocks"] if block["paragraph_id"] != paragraph]
+        return max([min(24.0, x0), *(b["x"] + b["width"] + 4 for b in others if b["x"] + b["width"] <= x0 and b["y"] < y1 and b["y"] + b["height"] > y0)])
+
     def _add_text_edit(self, page: dict[str, Any], paragraph: int, blocks: list[dict[str, Any]], runs: list[dict[str, Any]], original: list[dict[str, Any]], index: int, add: Callable[..., None]) -> None:
         def clean(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             result = [{key: value for key, value in run.items() if key not in {"line", "joined"}} for run in items]
-            if items[0]["joined"] and result[0]["text"].startswith(" "):
+            if items[0]["joined"] and result[0]["text"].startswith((" ", "\n")):
                 result[0]["text"] = result[0]["text"][1:]
             return result
 
@@ -521,7 +537,7 @@ class PDFEditScript:
         x1, y1 = max(b["x"] + b["width"] for b in area), max(b["y"] + b["height"] for b in area)
         others = [block["bounds"] for block in page["text_blocks"] if block["paragraph_id"] != paragraph]
         # El texto nuevo puede ser más largo: se aprovecha el espacio libre hasta el siguiente texto o margen.
-        if max(block["origin"][1] for block in blocks) - min(block["origin"][1] for block in blocks) < 1:
+        if max(block["origin"][1] for block in blocks) - min(block["origin"][1] for block in blocks) < max(block["size"] for block in blocks) * 0.6:
             x1 = max(x1 + 1, self._right_limit(page, paragraph, area))
         bottom = min([page["height"] - 12, *(b["y"] - 1 for b in others if b["y"] >= y1 - 2 and b["x"] < x1 and b["x"] + b["width"] > x0)])
         add(index, "edit_text", {"x": x0, "y": y0, "width": x1 - x0, "height": max(y1 - y0 + 2, bottom - y0)}, {
@@ -530,7 +546,8 @@ class PDFEditScript:
             "runs": runs,
             "original_runs": original,
             "original_bounds": area,
-        }, {})
+            "original_align": blocks[0]["alignment"],
+        }, {"align": blocks[0]["alignment"]})
 
 
 def review_for_agent(path: Path) -> dict[str, Any]:

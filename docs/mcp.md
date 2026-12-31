@@ -72,6 +72,13 @@ Cada llamada espera hasta 20 segundos (`wait_seconds`) y devuelve el resultado s
 
 Acciones disponibles: `replace_text`, `add_text`, `highlight`, `underline`, `strikeout`, `redact`, `add_image`, `edit_image`, `replace_image`, `delete_image`, `add_note`, `add_link`, `fill_form`, `rotate_pages`, `delete_pages`, `arrange_pages`, `add_signature_field`, `bookmarks` y `document`. Las páginas empiezan en 1 y se numeran según el original. Las coordenadas son puntos desde la esquina superior izquierda.
 
+`replace_text` conserva la forma del párrafo sin que haya que indicarla:
+
+- El texto centrado sigue centrado en el mismo punto y el alineado a la derecha crece hacia la izquierda, también dentro de una celda.
+- Los superíndices y subíndices mantienen su altura y su tamaño.
+- Las sangrías, viñetas y numeraciones siguen en su sitio, y cada celda y cada elemento de una lista se edita por separado.
+- El texto inclinado o vertical no se cambia y se informa con el aviso `text_locked`.
+
 `replace_text` escribe con la fuente original y solo cambia las letras buscadas. Si algo ajeno a la edición fuera a cambiar, la operación falla y no genera el archivo. Lo que hubo que ajustar llega en `warnings`, como mensajes, y en `warning_details`, con esta forma:
 
 ```json
