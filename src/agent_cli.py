@@ -81,6 +81,8 @@ def _parameters(operation_id: str, assignments: list[str], params_file: Optional
         for name in OperationRegistry.get(operation_id).parameters
         if _json_parameter_name(operation_id, name) in values
     }
+    if values.get("preview_only"):
+        parameters["preview_only"] = True
     if operation_id == "convert_format":
         image_format = str(parameters["format"])
         parameters["extension"] = ".jpg" if image_format.upper() == "JPEG" else f".{image_format.lower()}"

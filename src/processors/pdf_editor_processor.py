@@ -1108,7 +1108,9 @@ class PDFEditorProcessor:
     def _upsert_form_field(page: fitz.Page, rect: fitz.Rect, payload: dict[str, Any]) -> None:
         if payload.get("existing"):
             name = str(payload.get("name", ""))
-            widget = next((item for item in (page.widgets() or []) if item.field_name == name), None)
+            # A form can repeat a field on the same page, and each copy has its own place.
+            widget = min((item for item in (page.widgets() or []) if item.field_name == name),
+                         key=lambda item: abs(item.rect.x0 - rect.x0) + abs(item.rect.y0 - rect.y0), default=None)
             if widget is None:
                 raise ValueError(f"No se encontro el campo de formulario existente: {name}")
             value = payload.get("value", "")

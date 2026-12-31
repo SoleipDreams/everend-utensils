@@ -89,8 +89,11 @@ export function validPageRanges(value: string): boolean {
 }
 
 /** Leaves out optional parameters that the user did not fill in. */
-export function cleanParameters(parameters: Record<string, unknown>): Record<string, unknown> {
+export function cleanParameters(parameters: Record<string, unknown>, files?: string[]): Record<string, unknown> {
   const next = { ...parameters };
+  // A retry has only some of the files that were named or left out in the proposal.
+  if (files && next.names) next.names = Object.fromEntries(Object.entries(next.names).filter(([path]) => files.includes(path)));
+  if (files && Array.isArray(next.skip)) next.skip = next.skip.filter((path) => files.includes(path));
   if (typeof next.page_ranges === "string" && !next.page_ranges.trim()) delete next.page_ranges;
   return next;
 }

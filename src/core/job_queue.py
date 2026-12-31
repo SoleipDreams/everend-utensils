@@ -454,6 +454,8 @@ class JobManager:
                 input_files = [str(self.store.approved_file(path)) for path in input_files]
                 for path in PDFEditScript.image_paths(job["parameters"].get("edits")):
                     self.store.approved_file(path)
+                if parameters.get("table"):
+                    parameters["table"] = str(self.store.approved_file(parameters["table"]))
             request = OperationRequest(
                 job["operation_id"],
                 [Path(path) for path in input_files],

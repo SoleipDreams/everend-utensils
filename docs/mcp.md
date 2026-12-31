@@ -131,6 +131,19 @@ Si la misma imagen aparece varias veces, solo cambia la indicada. Con `all: true
 - Ninguna herramienta firma, elige un certificado ni recibe su contraseña. Solo firma una persona, desde el editor de la aplicación.
 - Las operaciones que reescriben un PDF firmado (editar, comprimir, dividir, fusionar, proteger y similares) quitan las firmas de la copia, porque dejarían de ser válidas. La respuesta lo indica en `removed_signatures` y `warnings`. El original no cambia.
 
+### Documentos en serie y nombres según el contenido
+
+Las dos herramientas admiten `preview_only: true`, que devuelve la propuesta en `plan` sin crear archivos.
+
+- `run_fill_series` crea un documento por cada fila de una tabla. Recibe la plantilla PDF en `input_files` y la tabla `.xlsx` o `.csv` en `table`, también dentro de una carpeta aprobada. La plantilla puede tener campos de formulario o marcas como `{{nombre}}` y `«nombre»`.
+  - `matching` une cada dato con su columna: `{"nombre": "Nombre completo", "cargo": ""}`. `""` lo deja en blanco y `null` no lo cambia. Lo que no se indica se une por el nombre.
+  - `sheet`, `rows` (`"2-10,15"`), `name_pattern` (`"Constancia {nombre}"`) y `join` (un solo PDF) son opcionales.
+  - La propuesta no incluye el contenido de las filas, y el historial guarda solo sus números y los nombres de los archivos creados.
+- `run_rename_by_content` crea copias con un nombre formado por la fecha, el tipo, el número y el emisor que encuentra en cada PDF. Los datos dudosos se señalan y no se usan.
+  - `name_pattern` admite `{fecha}`, `{tipo}`, `{numero}`, `{emisor}` y `{original}`; `folders` admite `none`, `year` o `issuer`.
+  - `names` fija el nombre de un archivo (`{"C:/docs/scan1.pdf": "2024/Factura F001-12"}`) y `skip` deja archivos fuera.
+  - Cambiar el nombre de los originales solo es posible desde la aplicación.
+
 ### Contraseñas
 
 `run_protect_pdf` y `run_unlock_pdf` reciben `password`. La contraseña no se escribe en la cola ni en el historial: solo existe en la memoria del proceso que recibió la petición, así que ese mismo proceso ejecuta el trabajo. El cliente de IA sí la ve, igual que cualquier otro argumento.

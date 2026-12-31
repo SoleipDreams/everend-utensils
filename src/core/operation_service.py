@@ -14,7 +14,9 @@ from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
 from ..processors.pdf_tools import PDFTools
 from ..processors.pdf_edit_script import PDFEditScript, review_for_agent
+from ..processors.pdf_series import run_series
 from ..processors.pdf_signature import inspect_signatures, removal_details
+from ..processors.rename_by_content import check_rename, copy_renamed
 from ..processors.video_downloader import VideoDownloader
 from ..processors.video_converter import AUDIO_OUTPUT_CODECS, VideoConverter
 from ..utils.file_manager import OutputManager as FileManager, available_folder, available_path
@@ -120,6 +122,10 @@ class OperationService:
         elif operation == "images_to_pdf":
             output = self._output("pdf", "imagenes", "pdf", ".pdf")
             outputs = [self.pdf_processor.images_to_pdf(files, output)]
+        elif operation == "fill_series":
+            outputs, details = run_series(files[0], params, lambda: self._output_folder("pdf", f"{files[0].stem}_serie"),
+                                          lambda value: self._report(progress_callback, 10 + int(value * 0.88)), lambda message: self._report_status(status_callback, message), token)
+            metadata.update(details)
         elif operation == "crop_image":
             output = self._output("image", files[0].stem, "recortado", files[0].suffix)
             outputs = [self.image_processor.crop_image(files[0], output, int(params["x"]), int(params["y"]), int(params["width"]), int(params["height"]))]
@@ -196,6 +202,9 @@ class OperationService:
         if operation in {"extract_images", "pdf_to_images"} and not params.get("group_by_file", True):
             name = self.file_manager.generate_filename("lote", "imagenes" if operation == "extract_images" else "paginas", ".x")[:-2]
             shared_folder = self._output_folder("image", name)
+        if operation == "rename_by_content":
+            check_rename(files, params)
+            shared_folder = self._output_folder("pdf", "renombrados")
 
         def publish(index: int, item: dict[str, Any]) -> None:
             if item_callback:
@@ -216,7 +225,10 @@ class OperationService:
 
             try:
                 signatures = self._signatures(source, str(params.get("password") or "")) if operation in self._REWRITES_PDF else []
-                produced, details = self._process_file(source, operation, params, token, report_progress, report_status, shared_folder)
+                if operation == "rename_by_content":
+                    produced, details = copy_renamed(source, files, params, shared_folder, token)
+                else:
+                    produced, details = self._process_file(source, operation, params, token, report_progress, report_status, shared_folder)
                 # Una compresión que no reduce el archivo entrega una copia idéntica, con sus firmas.
                 if signatures and produced and not (operation == "compress_pdf" and produced[0].read_bytes() == source.read_bytes()):
                     details = {**details, **removal_details(signatures)}

@@ -1,11 +1,12 @@
 import type { Language } from "../i18n";
 import type { Comparison } from "../types";
+import { renameCopy } from "../review/rename/copy";
 import { signatureCopy } from "../signatures/copy";
 import { documentCopy } from "./documentTools";
 
 export function emptyResultText(operation: string, language: Language): string | null {
   const copy = documentCopy(language);
-  return operation === "ocr_pdf" ? copy.noScans : operation === "pdf_tables_to_excel" ? copy.noTables : operation === "review_signatures" ? signatureCopy(language).reviewedOnly : null;
+  return operation === "ocr_pdf" ? copy.noScans : operation === "pdf_tables_to_excel" ? copy.noTables : operation === "rename_by_content" ? renameCopy(language).notSkipped : operation === "review_signatures" ? signatureCopy(language).reviewedOnly : null;
 }
 
 /** What changed between two documents, in plain words. The marked PDF has the detail. */
