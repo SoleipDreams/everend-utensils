@@ -30,7 +30,7 @@ from .ocr_engine import OcrSession, OcrUnavailable, OcrWord
 from .pdf_editor_processor import PDFEditorProcessor
 from .pdf_processor import PDFProcessor
 from .pdf_tools import PDFTools
-from .personal_data import CATEGORIES, LABELS, Match, Needles, SearchableText, Value, cover, custom_value, detect, mask
+from .personal_data import CATEGORIES, LABELS, Match, Needles, SearchableText, Value, cover, custom_value, detect, mask, plain
 
 Report = Callable[[int], None]
 
@@ -339,6 +339,8 @@ class _Analyzer:
             self.over.setdefault((page, match.value), []).append(self.found[identifier])
 
     def _source(self, text: str, page: int | None, place: str, boxes: Callable[[int, int], list[fitz.Rect]], matches: Iterable[Match], owner: Any, serial: str = "") -> None:
+        text = plain(text)  # Same length. A soft hyphen would not be seen in the list.
+
         def add(match: Match) -> None:
             self._add(match, page, place, text, boxes(match.start, match.end), owner, serial)
 

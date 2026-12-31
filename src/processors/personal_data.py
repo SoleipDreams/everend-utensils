@@ -32,6 +32,19 @@ class Match:
     value: Value
 
 
+# Arial and other fonts draw the hyphen and the soft hyphen, or the space and the fixed one, with the same glyph, and a PDF may give
+# back either of them. One character for another, so that positions stay the same.
+_PLAIN = {
+    **dict.fromkeys([0x00AD, *range(0x2010, 0x2016), 0x2043, 0x2212, 0xFE58, 0xFE63, 0xFF0D], "-"),
+    **dict.fromkeys([0x00A0, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000], " "),
+}
+
+
+def plain(text: str) -> str:
+    """The same text, with the same length, and a single kind of hyphen and of space."""
+    return text if text.isascii() else text.translate(_PLAIN)
+
+
 # ------------------------------------------------------------------ Check digits
 
 
@@ -299,6 +312,7 @@ def _addresses(text: str) -> Iterator[Match]:
 
 def detect(text: str) -> list[Match]:
     """Everything found in a text, in order. Numbers never overlap each other; an address may contain some."""
+    text = plain(text)
     result: list[Match] = []
     taken: list[tuple[int, int]] = []
 
@@ -331,13 +345,17 @@ def _fold(text: str) -> str:
 
 
 def squeeze(text: str) -> str:
-    """Case, accents, spaces and words cut at the end of a line make no difference."""
-    return re.sub(r"\s+", "", _fold(re.sub(r"(?<=\w)[-\u00ad]\n(?=\w)", "", text.replace("\u00ad\n", ""))))
+    """Case, accents, spaces, words cut at the end of a line and hyphens between letters make no difference."""
+    text = re.sub(r"[\u200b-\u200d\u2060\ufeff]", "", plain(text))
+    text = re.sub(r"(?<=\w)-\n(?=\w)", "", text)
+    if "@" not in text:  # Inside a word, a hyphen may be a soft one that nobody sees.
+        text = re.sub(r"(?<=[^\W\d_])-(?=[^\W\d_])", "", text)
+    return re.sub(r"\s+", "", _fold(text))
 
 
 def custom_value(word: str) -> Value | None:
     """What a person typed. Numbers match whatever their separators are. Too short to look for: None."""
-    word = re.sub(r"^\W+|\W+$", "", word.strip())
+    word = re.sub(r"^\W+|\W+$", "", plain(word).strip())
     if sum(character.isalnum() for character in word) < 2:
         return None
     if re.fullmatch(r"[\d\s.\-/()]+", word):
@@ -354,7 +372,7 @@ class SearchableText:
     """A text prepared to look for many values in it."""
 
     def __init__(self, text: str) -> None:
-        self.text = text
+        self.text = text = plain(text)
         if text.isascii():
             self._letters = re.sub(r"[^a-z0-9]", "", text.lower())
             self._places = [found.start() for found in re.finditer(r"[A-Za-z0-9]", text)]
@@ -403,7 +421,7 @@ class SearchableText:
             if end - start == size:
                 return True
             places = self._places[position:position + size]
-            return all(right - left <= 4 and not text[left + 1:right].strip(" .-/()\n\u00a0") and "\n\n" not in text[left + 1:right] for left, right in zip(places, places[1:]))
+            return all(right - left <= 4 and not text[left + 1:right].strip(" .-/()\n") and "\n\n" not in text[left + 1:right] for left, right in zip(places, places[1:]))
         if before and _breaks_word(before) and _breaks_word(text[start]) or after and _breaks_word(after) and _breaks_word(text[end - 1]):
             return False
         if "@" in value.key and (before and before in "._%+-" or after == "-" or after == "." and text[end + 1:end + 2].isalnum()):

@@ -19,7 +19,7 @@ from src.core.models import OperationRequest
 from src.core.operation_service import OperationService
 from src.core.plans import plan_operation
 from src.mcp.server import create_server
-from src.processors import pdf_privacy
+from src.processors import pdf_privacy, personal_data
 from src.processors.ocr_engine import OcrUnavailable, OcrWord
 from src.processors.personal_data import SearchableText, cover, custom_value, detect, mask, valid_ruc
 from src.utils.file_manager import OutputManager
@@ -367,6 +367,56 @@ class RedactionTests(PrivacyCase):
         with fitz.open(result.output_files[0]) as document:
             self.assertEqual(document.embfile_count(), 0)
         self.assertTrue(any("adjuntos" in warning for warning in result.metadata["items"][0]["warnings"]))
+
+    def test_fonts_that_confuse_hyphens_and_spaces(self):
+        arial = Path("C:/Windows/Fonts/arial.ttf")
+        if not arial.exists():
+            self.skipTest("Arial is not installed")
+        lines = [
+            "Celular: 999-888-777", "Otro celular: 988 777 666", "Cuenta: 193-1234567-0-89", "CCI 002-193-001234567089-12",
+            "Tarjeta 4111-1111-1111-1111", "Correo: ana-lopez@example.com", "Firma Ana Paz-Soto ante todos",
+        ]
+        document = fitz.open()
+        page = document.new_page()
+        page.insert_font(fontname="arial", fontfile=str(arial))
+        for index, line in enumerate(lines):
+            page.insert_text((60, 80 + index * 30), line, fontname="arial", fontsize=11)
+        page.insert_text((60, 80 + len(lines) * 30), "Importe 1-2", fontname="arial", fontsize=11)
+        source = self.root / "arial.pdf"
+        document.save(source)
+        document.close()
+        with fitz.open(source) as document:
+            text = document[0].get_text()
+            self.assertTrue({"\u00ad", "\u00a0"} & set(text), "the font does not show the problem")
+            expected = {category: [] for category in ("phone", "bank_account", "card", "email", "custom")}
+        words = ["Ana Paz-Soto"]
+        entry = self.plan(source, private_words=words)[0]
+        for item in entry["findings"]:
+            self.assertEqual(item["confidence"], "sure")
+            expected[item["category"]].append(item["text"])
+        self.assertEqual(expected, {
+            "phone": ["999-888-777", "988 777 666"], "bank_account": ["193-1234567-0-89", "002-193-001234567089-12"], "card": ["4111-1111-1111-1111"],
+            "email": ["ana-lopez@example.com"], "custom": ["Ana Paz-Soto"],
+        })
+        result = self.run_tool(source, confirm=[item["id"] for item in entry["findings"]], private_words=words)
+        with fitz.open(result.output_files[0]) as document:
+            left = personal_data.plain(document[0].get_text())
+        # The label and the neighbours stay whole, so the areas are where they should be.
+        self.assertEqual([line.strip() for line in left.splitlines() if line.strip()], [
+            "Celular:", "Otro celular:", "Cuenta:", "CCI", "Tarjeta", "Correo:", "Firma", "ante todos", "Importe 1-2",
+        ])
+        self.assertEqual(result.metadata["privacy"]["lost_neighbours"], [])
+
+    def test_values_are_the_same_with_any_hyphen_or_space(self):
+        for hyphen in "-\u00ad\u2010\u2011\u2012\u2013\u2014\u2015\u2212":
+            for space in " \u00a0\u2007\u202f":
+                text = f"Celular:{space}999{hyphen}888{hyphen}777 de Ana{space}Paz"
+                match = next(item for item in personal_data.detect(text) if item.category == "phone")
+                self.assertEqual((match.sure, text[match.start:match.end]), (True, f"999{hyphen}888{hyphen}777"))
+                values = [personal_data.custom_value("999 888 777"), personal_data.custom_value(f"ana{space}paz")]
+                self.assertEqual([len(list(personal_data.SearchableText(text).find(value))) for value in values], [1, 1])
+        # A soft hyphen inside a word is not seen, and the word is still there.
+        self.assertTrue(list(personal_data.SearchableText("de Quis\u00adpe").find(personal_data.custom_value("Quispe"))))
 
     def test_notes_are_deleted_without_covering_the_page(self):
         document = fitz.open()
