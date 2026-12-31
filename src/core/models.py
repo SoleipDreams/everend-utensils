@@ -30,6 +30,8 @@ class OperationDefinition:
     batch_mode: str = "single"
     # Las operaciones para agentes se publican en MCP y CLI, pero no en el catálogo visual.
     agent_only: bool = False
+    # Primero propone lo que haría (ver plans.py) y solo aplica lo que la persona confirma.
+    review: bool = False
 
     def supports(self, files: List[Path]) -> bool:
         """Indica si todos los archivos y la cantidad son compatibles."""

@@ -8,6 +8,7 @@ from typing import Any, Callable, List, Optional
 
 from .models import CancellationToken, ItemCallback, OperationRequest, OperationResult, ProgressCallback, StatusCallback
 from .operation_registry import OperationRegistry
+from .plans import plan_operation
 from ..processors.audio_processor import AudioProcessor
 from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
@@ -60,6 +61,11 @@ class OperationService:
             self._validate_audio_dependencies()
         elif request.operation_id == "convert_video":
             self._validate_video_dependencies()
+
+        if definition.review and request.parameters.get("preview_only"):
+            # Para las IA y la línea de comandos: la misma propuesta que la persona revisa en la aplicación.
+            plan = plan_operation(request.operation_id, files, request.parameters, progress_callback, token)
+            return OperationResult([], {"operation_id": request.operation_id, "label": definition.label, "plan": plan})
 
         output_root = Path(request.output_folder or self.file_manager.base_output)
         output_root.mkdir(parents=True, exist_ok=True)

@@ -27,6 +27,7 @@ from PIL import Image, ImageOps
 from ..core.models import CancellationToken
 from ..core.job_queue import JobManager, JobStore, recover_abandoned_jobs
 from ..core.operation_registry import OperationRegistry
+from ..core.plans import plan_operation
 from ..processors.audio_processor import AudioProcessor
 from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
@@ -221,6 +222,10 @@ class BridgeServer:
             self._previews.submit(payload)
             return True
 
+        if command == "plan_operation":
+            self._start_plan(payload, identifier)
+            return True
+
         if command == "export_pdf_session":
             self._start_editor_export(payload, identifier)
             return True
@@ -240,7 +245,7 @@ class BridgeServer:
                 if token is not None:
                     token.cancel()
                 self._jobs.wake()
-                self.emit(response(identifier, type="cancel_requested", ok=True, request_id=target_id, status=job.get("status") if job else "running"))
+                self.emit({**response(identifier, type="cancel_requested", ok=True, status=job.get("status") if job else "running"), "request_id": target_id})
                 if job and job.get("status") == "cancelled":
                     self.emit(
                         response(
@@ -490,6 +495,32 @@ class BridgeServer:
             self.emit(response(identifier, type="accepted", ok=True, job_id=job["id"], status=job["status"]))
         except Exception as exc:  # noqa: BLE001 - el error llega al flujo actual de la interfaz
             self.emit(response(identifier, type="error", ok=False, reason=str(exc)))
+
+    def _start_plan(self, payload: dict[str, Any], identifier: str) -> None:
+        """La propuesta no pasa por la cola: puede contener datos personales y el historial no debe guardarla."""
+        token = CancellationToken()
+        self._tokens[identifier] = token
+        worker = threading.Thread(target=self._run_plan, args=(identifier, payload, token), daemon=True)
+        self._threads[identifier] = worker
+        self.emit(response(identifier, type="accepted", ok=True))
+        worker.start()
+
+    def _run_plan(self, identifier: str, payload: dict[str, Any], token: CancellationToken) -> None:
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                plan = plan_operation(
+                    str(payload.get("operation_id", "")),
+                    [Path(file) for file in payload.get("input_files", [])],
+                    dict(payload.get("parameters") or {}),
+                    lambda value: self.emit(response(identifier, type="progress", ok=True, value=value)),
+                    token,
+                )
+            self.emit(response(identifier, type="result", ok=True, plan=plan))
+        except Exception as exc:  # noqa: BLE001 - protocol errors must be serializable
+            self.emit(response(identifier, type="error", ok=False, reason=str(exc)))
+        finally:
+            self._tokens.pop(identifier, None)
+            self._threads.pop(identifier, None)
 
     def _start_editor_export(self, payload: dict[str, Any], identifier: str) -> None:
         input_file = Path(str(payload.get("input_file", "")))

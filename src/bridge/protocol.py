@@ -25,6 +25,7 @@ def operation_payload(definition) -> dict[str, Any]:
         "dependency_hint": definition.dependency_hint,
         "execution_mode": definition.execution_mode,
         "batch_mode": definition.batch_mode,
+        "review": definition.review,
     }
     if definition.operation_id == "youtube_download":
         payload["output_formats"] = [*VideoDownloader.VIDEO_FORMATS, *AUDIO_OUTPUT_CODECS]
