@@ -1,5 +1,6 @@
 import type { Language } from "../i18n";
 import { handlingLabels, type HandlingLabels } from "./locales/handling";
+import { imageSignLabels, type ImageSignLabels } from "./locales/imageSign";
 import { warningLabels, type WarningLabels } from "./locales/warnings";
 import { german } from "./locales/de";
 import { french } from "./locales/fr";
@@ -188,9 +189,9 @@ const es: typeof en = {
 
 /** The texts of the locale files. */
 export type BaseLabels = typeof en;
-export type EditorLabels = BaseLabels & HandlingLabels & WarningLabels;
+export type EditorLabels = BaseLabels & HandlingLabels & WarningLabels & ImageSignLabels;
 const copies: Record<Language, BaseLabels> = { en, es, fr: french, de: german, pt: portuguese, it: italian, zh: chinese, ja: japanese, ko: korean, ru: russian };
-const complete = Object.fromEntries((Object.keys(copies) as Language[]).map((language) => [language, { ...copies[language], ...handlingLabels[language], ...warningLabels[language] }])) as Record<Language, EditorLabels>;
+const complete = Object.fromEntries((Object.keys(copies) as Language[]).map((language) => [language, { ...copies[language], ...handlingLabels[language], ...warningLabels[language], ...imageSignLabels[language] }])) as Record<Language, EditorLabels>;
 export function copyFor(language: Language): EditorLabels { return complete[language]; }
 
 export function objectTypeLabel(type: string, c: EditorLabels): string {
