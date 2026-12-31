@@ -47,6 +47,8 @@ export type PdfPageDescriptor = {
     paragraph_id?: number;
     origin?: [number, number];
     flags?: number;
+    /** Why the engine cannot rewrite this text yet. */
+    locked_reason?: string;
   }>;
 };
 

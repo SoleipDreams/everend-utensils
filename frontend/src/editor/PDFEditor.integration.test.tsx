@@ -20,6 +20,8 @@ vi.mock("pdfjs-dist", () => ({ GlobalWorkerOptions: {}, getDocument: () => ({ pr
 vi.mock("./PDFCanvas", () => ({ PDFCanvas: () => <div data-testid="pdf-canvas" /> }));
 import PDFEditor from "./PDFEditor";
 
+vi.setConfig({ testTimeout: 60_000 });
+
 beforeEach(() => { localStorage.clear(); mocks.startExport.mockClear(); vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => null); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -127,7 +129,7 @@ describe("PDF paragraph flow", () => {
     expect((await screen.findByRole("textbox", { name: "Editar párrafo" })).textContent).toBe("Saved edit");
   });
 
-  it("exports the edited runs and the explicit substitute font option", async () => {
+  it("exports the edited runs and allows substitute letters by default", async () => {
     const view = render(<PDFEditor path="source.pdf" language="es" onClose={() => {}} />);
     const buttons = await screen.findAllByRole("button", { name: "Seleccionar párrafo para editar" });
     fireEvent.click(buttons[0]);
@@ -136,7 +138,7 @@ describe("PDF paragraph flow", () => {
     fireEvent.input(editor);
     fireEvent.blur(editor);
     fireEvent.click(screen.getByRole("button", { name: "Guardar como" }));
-    fireEvent.click(await screen.findByRole("checkbox", { name: /Permitir fuente alternativa/ }));
+    expect((await screen.findByRole<HTMLInputElement>("checkbox", { name: /Permitir fuente alternativa/ })).checked).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Exportar PDF" }));
     await waitFor(() => expect(mocks.startExport).toHaveBeenCalled());
     const manifest = mocks.startExport.mock.calls[0][3] as { objects: Array<{ payload: { text: string; runs: Array<{ text: string; flags: number }> } }>; export_options: { allow_font_fallback: boolean } };

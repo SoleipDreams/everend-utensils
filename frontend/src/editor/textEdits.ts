@@ -5,7 +5,7 @@ import type { PdfBounds, PdfEditorDocument, PdfEditorObject, PdfPageDescriptor }
 
 export type TextRun = { text: string; font?: string; font_xref?: number | null; size?: number; color?: number; flags?: number; bounds?: PdfBounds; origin?: [number, number]; ascender?: number | null; descender?: number | null };
 /** A match is either in a paragraph of the PDF or in a text object added by the user. */
-export type TextMatch = { pageId: string; paragraphId?: number; objectId?: string; start: number; end: number; rects: PdfBounds[]; before?: string; found?: string; after?: string };
+export type TextMatch = { pageId: string; paragraphId?: number; objectId?: string; start: number; end: number; rects: PdfBounds[]; before?: string; found?: string; after?: string; locked?: boolean };
 export type FindOptions = { matchCase?: boolean; wholeWord?: boolean };
 /** Lines and boxes drawn on a page, when they are known. */
 export type DrawingsOf = (page: PdfPageDescriptor) => PdfBounds[] | undefined;
@@ -236,6 +236,11 @@ function matchRects(runs: TextRun[], start: number, end: number, fallback: PdfBo
   return rects.length ? rects : [fallback];
 }
 
+/** Text that the engine cannot rewrite, so changing it would stop the whole export. */
+export function isLockedText(page: PdfPageDescriptor, paragraphId: number) {
+  return (page.text_blocks || []).some((block, index) => Boolean(block.locked_reason) && paragraphIdOf(block, index) === paragraphId);
+}
+
 function paragraphsOf(page: PdfPageDescriptor) {
   const paragraphs = new Map<number, PdfTextSpan[]>();
   (page.text_blocks || []).forEach((block, index) => {
@@ -283,12 +288,13 @@ export function findInDocument(document: PdfEditorDocument, query: string, optio
     for (const [paragraphId, parts] of paragraphsOf(page)) {
       const { whole, lines } = paragraphEdits(pageObjects, page.id, paragraphId);
       const bounds = unionBounds(parts.map((part) => part.bounds));
+      const locked = parts.some((part) => part.locked_reason) || undefined;
       if (whole && isTextEdited(whole)) {
         // Positions inside a reflowed text are only known to the browser, so its paragraph is marked.
         search(String(whole.payload.text || ""), (start, end) => ({ pageId: page.id, paragraphId, start, end, rects: [{ ...bounds, x: whole.bounds.x, y: whole.bounds.y }] }));
       } else {
         const runs = lineRuns(groupTextLines(parts), lines);
-        search(runs.map((run) => run.text).join(""), (start, end) => ({ pageId: page.id, paragraphId, start, end, rects: matchRects(runs, start, end, bounds) }));
+        search(runs.map((run) => run.text).join(""), (start, end) => ({ pageId: page.id, paragraphId, start, end, rects: matchRects(runs, start, end, bounds), ...(locked ? { locked } : {}) }));
       }
     }
     for (const item of pageObjects) {
@@ -433,7 +439,7 @@ export function neighborParagraph(document: PdfEditorDocument, pageId: string, p
       continue;
     }
     const page = document.pages[pageIndex];
-    if (!paragraphEdits(document.objects, page.id, ids[position]).whole?.locked) return { page, id: ids[position] };
+    if (!isLockedText(page, ids[position]) && !paragraphEdits(document.objects, page.id, ids[position]).whole?.locked) return { page, id: ids[position] };
   }
   return undefined;
 }

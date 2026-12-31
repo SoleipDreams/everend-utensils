@@ -14,6 +14,7 @@ import type { BridgeEvent } from "../types";
 import type { Language } from "../i18n";
 import { FindBar } from "./FindBar";
 import { ReviewList } from "./ReviewList";
+import { ExportWarnings, shownWarnings, type ExportWarning } from "./ExportWarnings";
 import { knownDrawings, loadDrawings } from "./drawings";
 import { boundsChanges, DRAG_THRESHOLD, nextTarget, resizeBounds, restoreRatio, targetsAt } from "./gestures";
 import { withBounds, withPending, type PendingEdit } from "./pendingEdit";
@@ -32,7 +33,7 @@ import { copyFor } from "./labels";
 import { localDraftKey, refreshDraftInspection, saveLocalPdfDraft } from "./drafts";
 import { boundsFromPoints, displaySize, intersects, sameBounds, screenToPageDelta, screenToPagePoint, unionBounds, type Point } from "./geometry";
 import { applyMutation, createObject, historyReducer, type EditorMutation } from "./store";
-import { findInDocument, findInText, keysAfterReplace, markedLines, matchKey, neighborParagraph, paragraphEdits, replaceMatches, sameRuns, wholeParagraphEdit, type FindOptions, type TextMatch, type TextRun } from "./textEdits";
+import { findInDocument, findInText, isLockedText, keysAfterReplace, markedLines, matchKey, neighborParagraph, paragraphEdits, replaceMatches, sameRuns, wholeParagraphEdit, type FindOptions, type TextMatch, type TextRun } from "./textEdits";
 import type { DocumentEditManifestV1, PdfAnnotation, PdfBounds, PdfDocumentOperations, PdfEditorDocument, PdfEditorObject, PdfEncryption, PdfInspection, PdfObjectType, PdfPageDescriptor } from "./types";
 import "./editor.css";
 
@@ -142,7 +143,8 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
   const [exportProgress, setExportProgress] = useState(0);
   const [outputPath, setOutputPath] = useState<string | null>(null);
   const [optimize, setOptimize] = useState(true);
-  const [allowFontFallback, setAllowFontFallback] = useState(false);
+  const [allowFontFallback, setAllowFontFallback] = useState(true);
+  const [exportWarnings, setExportWarnings] = useState<ExportWarning[]>([]);
   const [flattenForms, setFlattenForms] = useState(false);
   const [flattenAnnotations, setFlattenAnnotations] = useState(false);
   const [signing, setSigning] = useState(NO_SIGNING);
@@ -213,7 +215,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
   const layout = useMemo(() => layoutPages(document.pages, zoom), [document.pages, zoom]);
   const findOpen = findKey > 0;
   const matches = useMemo(() => findOpen ? findInDocument(history.present, findQuery, findOptions) : [], [history.present, findOpen, findQuery, findOptions]);
-  const acceptedMatches = useMemo(() => matches.filter((match) => !skippedMatches.has(matchKey(match))), [matches, skippedMatches]);
+  const acceptedMatches = useMemo(() => matches.filter((match) => !match.locked && !skippedMatches.has(matchKey(match))), [matches, skippedMatches]);
   const currentMatch = Math.min(findIndex, Math.max(0, matches.length - 1));
   const matchesByPage = useMemo(() => {
     const groups = new Map<string, TextMatch[]>();
@@ -224,11 +226,12 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     return groups;
   }, [matches]);
   const stampId = stampObject(signing, document.objects, activePage?.id)?.id;
-  const checkedManifest = useMemo(() => exportOpen && inspection ? toManifest(inspection, document, {
+  // A paragraph that is only selected is not in the history: exporting it would count as a change and invalidate signatures.
+  const checkedManifest = useMemo(() => exportOpen && inspection ? toManifest(inspection, history.present, {
     optimize, flattenForms, flattenAnnotations, postActions: [], allowFontFallback,
     // The check only needs to know that there will be a password, not which one.
     encryption: protection.enabled ? toEncryption({ ...NO_PROTECTION, enabled: true, password: "-" }) : undefined,
-  }) : null, [exportOpen, inspection, document, optimize, flattenForms, flattenAnnotations, allowFontFallback, protection.enabled]);
+  }) : null, [exportOpen, inspection, history.present, optimize, flattenForms, flattenAnnotations, allowFontFallback, protection.enabled]);
   const signatureCheck = useSignatureCheck(inspection, checkedManifest, password, stampId);
   const keepsSourcePassword = Boolean(inspection?.encrypted && signatureCheck.check?.kept.length);
   const outputsBlocked = protection.enabled || keepsSourcePassword;
@@ -372,6 +375,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
         setExportedUnprotected(running.unprotected && !payload.encrypted);
         setWeakCertificate(Boolean((payload.signature as { warnings?: string[] } | null | undefined)?.warnings?.includes("key_usage")));
         setOutputPath(payload.output_files?.[0] || null);
+        setExportWarnings(shownWarnings(payload.warning_details as ExportWarning[] | undefined));
         // Only what was exported counts as saved; the user may have kept editing meanwhile.
         if (running.document) {
           setSavedSnapshot(JSON.stringify(running.document));
@@ -706,6 +710,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     const existing = paragraphEdits(document.objects, page.id, id).whole;
     if (existing && !editing) { setSelectedIds([existing.id]); return; }
     if (existing) { startEditing(existing, point); return; }
+    if (isLockedText(page, id)) { setNotice(c.textLocked); return; }
     const edit = wholeParagraphEdit(history.present, page, id, nextLayer(), drawingsOf(page));
     openPending(edit);
     if (!drawingsOf(page) && pdfDocument) void loadPageDrawings(page).then((drawings) => {
@@ -912,7 +917,9 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     if (findInText(replacement, findQuery, findOptions).length) setFindIndex((currentMatch + 1) % matches.length);
   }
 
-  async function applyReplacement(chosen: TextMatch[], all: boolean) {
+  async function applyReplacement(found: TextMatch[], all: boolean) {
+    const chosen = found.filter((match) => !match.locked);
+    if (found.length && !chosen.length) setNotice(c.textLocked);
     if (!chosen.length || replacing.current || !pdfDocument) return;
     finishEditing();
     setPendingEdit(null);
@@ -1013,6 +1020,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     setExporting(true);
     setExportProgress(0);
     setOutputPath(null);
+    setExportWarnings([]);
     setError(null);
     try {
       const accepted = await startEditorExport(id, inspection.path, target, manifest, password, signature);
@@ -1029,7 +1037,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     const pageIds = selectedPageIds.length ? selectedPageIds : [activePage.id];
     const pages = document.pages.filter((page) => pageIds.includes(page.id));
     if (!pages.length) return;
-    const subset: PdfEditorDocument = { pages, objects: document.objects.filter((item) => pageIds.includes(item.page_id)), document_operations: document.document_operations };
+    const subset: PdfEditorDocument = { pages, objects: history.present.objects.filter((item) => pageIds.includes(item.page_id)), document_operations: document.document_operations };
     const options = { optimize, flattenForms: false, flattenAnnotations: false, postActions: [], allowFontFallback };
     let affected;
     try { affected = (await checkSignatures(inspection, toManifest(inspection, subset, options), password))?.affected ?? []; }
@@ -1050,7 +1058,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     const selected = await save({ defaultPath: `${inspection.name.replace(/\.pdf$/i, "")}-editado.pdf`, filters: [{ name: "PDF", extensions: ["pdf"] }] });
     if (!selected) return;
     const signature = toSignature(signing, activeIndex, c, language, stampId);
-    await runExport("export_pdf_session", selected, toManifest(inspection, document, { optimize, flattenForms, flattenAnnotations, postActions: outputsBlocked ? [] : postActions, allowFontFallback, encryption: toEncryption(protection), removeSignatures: Boolean(signatureCheck.check?.affected.length) }), document, signature);
+    await runExport("export_pdf_session", selected, toManifest(inspection, history.present, { optimize, flattenForms, flattenAnnotations, postActions: outputsBlocked ? [] : postActions, allowFontFallback, encryption: toEncryption(protection), removeSignatures: Boolean(signatureCheck.check?.affected.length) }), history.present, signature);
   }
 
   const shapeNames: Record<string, string> = { rectangle: c.rectangle, ellipse: c.ellipse, line: c.line, arrow: c.arrow };
@@ -1106,6 +1114,10 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
       </div>)}
     </nav>
     <div className="editor-text-hint" title={hint}>{hint}</div>
+    {exportWarnings.length > 0 && <ExportWarnings warnings={exportWarnings} labels={c} onClose={() => setExportWarnings([])} onGo={(warning) => {
+      const target = history.present.objects.find((item) => item.id === warning.object_id);
+      if (target) { showPage(target.page_id); setSelectedIds([target.id]); } else if (warning.page) goToPage(warning.page - 1);
+    }} />}
     {findOpen && <FindBar query={findQuery} replacement={replacement} count={matches.length} current={currentMatch} focusKey={findKey} labels={c} options={findOptions} onOptions={setFindOptions} reviewOpen={reviewOpen} onReview={() => setReviewOpen((value) => !value)} accepted={acceptedMatches.length}
       onQuery={setFindQuery} onReplacement={setReplacement} onStep={(direction) => showMatch(currentMatch + direction)} onReplace={replaceCurrent}
       onReplaceAll={() => void applyReplacement(acceptedMatches, true)} onClose={() => setFindKey(0)} />}
