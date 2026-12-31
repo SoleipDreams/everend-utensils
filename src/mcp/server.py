@@ -16,6 +16,7 @@ from ..core.operation_registry import OperationRegistry
 from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_edit_script import PDFEditScript, edits_schema, inspect_for_agent
 from ..processors.pdf_processor import PDFProcessor
+from ..processors.rename_by_content import DEFAULT_PATTERN, FOLDERS
 from ..processors.video_converter import AUDIO_OUTPUT_CODECS, VideoConverter
 from ..processors.video_downloader import VideoDownloader
 from ..utils.file_selection import expand_paths
@@ -130,6 +131,18 @@ _SERIES_PARAMETERS: dict[str, dict[str, Any]] = {
 }
 
 
+_RENAME_PARAMETERS: dict[str, dict[str, Any]] = {
+    "name_pattern": {"type": "string", "default": DEFAULT_PATTERN, "description": "Nombre de las copias con las piezas {fecha}, {tipo}, {numero}, {emisor} y {original}. Una pieza sin dato seguro se omite."},
+    "folders": {"type": "string", "enum": list(FOLDERS), "default": "none", "description": "Subcarpetas para las copias: year por el año del documento, issuer por quien lo emitió."},
+    "names": {
+        "type": "object",
+        "additionalProperties": {"type": "string"},
+        "description": "Pares ruta del archivo: nombre elegido, que tiene prioridad sobre la propuesta. Admite una subcarpeta, por ejemplo {\"C:/docs/scan1.pdf\": \"2024/Factura F001-12\"}.",
+    },
+    "skip": {"type": "array", "items": {"type": "string"}, "description": "Rutas de los archivos que no se deben copiar."},
+}
+
+
 def _parameter_property(operation_id: str, name: str) -> dict[str, Any]:
     if name == "url":
         return {"type": "string", "description": "Enlaces de video autorizados, separados por espacios o saltos de línea."}
@@ -163,6 +176,8 @@ def _parameter_property(operation_id: str, name: str) -> dict[str, Any]:
         return edits_schema()
     if operation_id == "fill_series":
         return _SERIES_PARAMETERS[name]
+    if operation_id == "rename_by_content":
+        return _RENAME_PARAMETERS[name]
     if name == "page_ranges":
         return {"type": "string", "description": "Rangos separados por comas; cada uno genera un archivo. Ejemplo: 1-3,5,8-. Tiene prioridad sobre pages_per_file."}
     if name == "compression":
@@ -211,6 +226,7 @@ def _required_parameters(operation_id: str) -> set[str]:
         "enhance_image": {"scale", "tile_size"},
         "audio_to_text": {"language"},
         "fill_series": {"sheet", "matching", "rows", "name_pattern", "join"},
+        "rename_by_content": {"name_pattern", "folders", "names", "skip", "ocr_language"},
     }
     return set(OperationRegistry.get(operation_id).parameters) - optional.get(operation_id, set())
 

@@ -13,9 +13,11 @@ Planner = Callable[[list[Path], dict[str, Any], ProgressCallback, CancellationTo
 def _planners() -> dict[str, Planner]:
     """Una entrada por cada operación declarada con ``review=True``."""
     from ..processors.pdf_series import plan_series
+    from ..processors.rename_by_content import plan_rename
 
     return {
         "fill_series": plan_series,
+        "rename_by_content": plan_rename,
     }
 
 

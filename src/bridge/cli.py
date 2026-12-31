@@ -32,6 +32,7 @@ from ..processors.audio_processor import AudioProcessor
 from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
 from ..processors.pdf_editor_processor import PDFEditorProcessor
+from ..processors.rename_journal import RenameJournal
 from ..processors.video_converter import VideoConverter
 from ..utils.config import Config
 from ..utils.file_selection import describe_file, expand_paths
@@ -226,6 +227,11 @@ class BridgeServer:
             self._start_plan(payload, identifier)
             return True
 
+        # Cambiar el nombre de los originales solo existe aquí, para la aplicación: no es una operación del catálogo.
+        if command in {"check_renames", "rename_files", "undo_rename", "list_renames"}:
+            self._rename(command, payload, identifier)
+            return True
+
         if command == "export_pdf_session":
             self._start_editor_export(payload, identifier)
             return True
@@ -264,6 +270,21 @@ class BridgeServer:
 
         self.emit(response(identifier, type="error", ok=False, reason=f"Comando desconocido: {command}"))
         return True
+
+    def _rename(self, command: str, payload: dict[str, Any], identifier: str) -> None:
+        journal = RenameJournal()
+        try:
+            if command == "check_renames":
+                result = {"items": journal.check(list(payload.get("items") or []))}
+            elif command == "rename_files":
+                result = journal.apply(list(payload.get("items") or []))
+            elif command == "undo_rename":
+                result = journal.undo(str(payload.get("rename_id") or ""))
+            else:
+                result = {"renames": journal.list()}
+            self.emit(response(identifier, type="result", ok=True, **result))
+        except (OSError, ValueError) as exc:
+            self.emit(response(identifier, type="error", ok=False, reason=str(exc)))
 
     def _set_output_settings(self, payload: dict[str, Any], identifier: str) -> None:
         raw_folder = str(payload.get("output_folder", "")).strip()
