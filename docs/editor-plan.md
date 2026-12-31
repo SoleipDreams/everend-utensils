@@ -40,7 +40,7 @@ Cuatro bloques en paralelo, cada uno en su rama.
 | Firma | Módulo propio; revisar firmas; quitar las que se invalidan y decirlo; corregir página, recorte y PDF certificados | módulo nuevo `src/processors/pdf_signature.py` |
 | Manejo del editor | Escape, Tab y Ctrl+Enter; no marcar cambios al hacer clic; texto blanco visible; arrastrar en un gesto; mantener proporción | `frontend/src/editor/` |
 
-## Etapa 2: que sea rápido
+## Etapa 2: que sea rápido (hecha)
 
 1. Resultado real en la página mientras se edita, generado por el motor.
 2. Barra flotante con fuente, tamaño, color, negrita, cursiva y alineación para la selección.
@@ -49,6 +49,13 @@ Cuatro bloques en paralelo, cada uno en su rama.
 5. Ventana de firma: quién firmó, volver a firmar con el certificado propio y colocar el sello.
 6. Buscar y reemplazar con lista de revisión, mayúsculas y palabra completa.
 7. Reconocer texto centrado, a la derecha, inclinado, superíndices, viñetas y límites de tabla.
+
+Límites que quedan:
+
+- El texto inclinado o vertical se reconoce, pero sigue bloqueado.
+- Mientras se arrastra una foto, el texto que tiene encima se mueve con ella hasta que llega la vista real.
+- Si ninguna fuente tiene un carácter, el motivo aparece al exportar y no mientras se escribe.
+- Las imágenes inclinadas no se pueden recortar.
 
 ## Etapa 3: herramientas del día a día
 

@@ -120,7 +120,8 @@ export function ObjectView({ item, bounds, zoom, fontSource, pageDocument, page 
     }
     case "note": return <MessageSquare size={20} />;
     case "link": return <span className="link-preview"><Link size={12} />{String(item.payload.url || "")}</span>;
-    case "form_field": return <span className="form-preview">{String(item.payload.value || item.payload.name || "")}</span>;
+    // The page already shows the stamp of a signature that came with the PDF.
+    case "form_field": return item.payload.existing && item.payload.field_type === "signature" ? null : <span className="form-preview">{String(item.payload.value || item.payload.name || "")}</span>;
     default: return null;
   }
 }

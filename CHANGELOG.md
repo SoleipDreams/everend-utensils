@@ -33,6 +33,12 @@
 - **Imágenes:** se editan en su sitio, sin cambiar su capa, su color ni el peso del archivo. Se admiten WebP y la orientación de las fotos.
 - **Firmas:** al exportar un PDF firmado se muestra qué firmas invalidan los cambios, y se elige entre quitarlas, volver a firmar o cancelar. Si no se cambió nada, se conservan. Nueva herramienta «Revisar firmas».
 - **Manejo:** un clic coloca el cursor, Tab pasa al párrafo siguiente y Escape cancela. Las imágenes se arrastran en un gesto y mantienen sus proporciones. Reemplazar permite revisar cada resultado.
+- **Resultado real:** mientras editas, la página muestra lo mismo que tendrá el PDF exportado, con su fuente y con cada texto en su sitio. Los avisos aparecen junto al objeto.
+- **Barra de formato:** fuente, tamaño, color, negrita, cursiva y alineación para una palabra o para el párrafo. Se conservan los textos centrados, los superíndices y los límites de las tablas.
+- **Lista de cambios:** muestra el antes y el después, y cada cambio se puede deshacer por separado.
+- **Cambiar imágenes:** reemplazar con doble clic, soltando un archivo o pegando; recortar, voltear, girar y ajustar la opacidad.
+- **Ventana de firmas:** quién firmó, qué firmas invalidan los cambios, y volver a firmar con el certificado propio.
+- **Buscar:** «ano» encuentra «año», pero «año» solo encuentra «año».
 - **Avisos:** después de exportar se indica qué hubo que ajustar y en qué página. El texto inclinado o vertical explica por qué no se puede cambiar todavía.
 - El texto editado conserva su línea base e interlineado. Las fuentes estándar sin incrustar ya no bloquean la exportación.
 

@@ -161,7 +161,9 @@ export function PageSurface({ page, index, pageCount, objects, matches, currentM
         return <div key={item.id} className={`editor-object object-${item.type} ${item.type === "edit_annotation" ? `annotation-${item.payload.annotation_type}` : ""} ${selected ? "selected" : ""} ${item.locked ? "locked" : ""}`} style={{ ...place(bounds), color: item.style.color, background: item.type === "redaction" && !view.settled.has(item.id) ? item.style.fill : undefined, transform: item.rotation ? `rotate(${item.rotation}deg)` : undefined }}
           onPointerDown={(event) => {
             if (item.type === "edit_text" && !item.locked && !drawing && !event.shiftKey && !event.ctrlKey) { event.stopPropagation(); actions.startEditing(item, { x: event.clientX, y: event.clientY }); } else actions.startDrag(event, item);
-          }} onPointerMove={(event) => actions.drag(event, page)} onPointerUp={(event) => actions.finishDrag(event, page)} onPointerCancel={actions.cancelDrag}>
+          }} onPointerMove={(event) => actions.drag(event, page)} onPointerUp={(event) => actions.finishDrag(event, page)} onPointerCancel={actions.cancelDrag}
+          // The press that opened the text is still aimed at the box: left alone, it would take the caret away at once.
+          onMouseDown={(event) => { if (editing && !(event.target as HTMLElement).closest("[contenteditable], input, select, button")) event.preventDefault(); }}>
           {editing
             ? <RichTextEditor key={item.id} object={item} zoom={zoom} initialPoint={editPoint.current} fontSource={fontSource} placement={linePlacement(item, zoom)} background={editingBackgroundOverride(readable(item), backgrounds[item.id])} label={c.editParagraph} onChange={(text, runs) => actions.changeText(item, text, runs)} onBlur={() => actions.endEditing(item.id)} onExit={(exit) => actions.endEditing(item.id, exit)} />
             : view.settled.has(item.id) && !MARKED.has(item.type) ? null

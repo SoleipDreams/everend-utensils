@@ -95,6 +95,18 @@ describe("changing text on the page", () => {
     expect(view.container.querySelector(".object-edit_text")).toBeNull();
   });
 
+  it("keeps the caret when an edited paragraph is clicked again", () => {
+    fireEvent.click(paragraphs()[0]);
+    type("cambiado");
+    key(editor(), { key: "Enter", ctrlKey: true });
+    const box = selected()!;
+    fireEvent.pointerDown(box, at(50, 45));
+    expect(editor().textContent).toBe("cambiado");
+    // The browser takes the focus away unless the press on the box is stopped.
+    expect(fireEvent.mouseDown(box, at(50, 45))).toBe(false);
+    expect(fireEvent.mouseDown(editor(), at(50, 45))).toBe(true);
+  });
+
   it("does not count text that ends as it was", () => {
     fireEvent.click(paragraphs()[0]);
     type("otro"); type("uno dos uno");
