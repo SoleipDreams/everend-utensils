@@ -64,6 +64,18 @@ const texts: Record<string, Record<Language, [label: string, description: string
     ko: ["비밀번호 제거", "비밀번호가 없는 사본을 만듭니다. 현재 비밀번호를 알아야 합니다."],
     ru: ["Снять пароль", "Создаёт копию без пароля. Нужно знать текущий пароль."],
   },
+  review_signatures: {
+    en: ["Review signatures", "See who signed each PDF, when, and whether the document changed afterwards."],
+    es: ["Revisar firmas", "Mira quién firmó cada PDF, cuándo y si el documento cambió después."],
+    fr: ["Vérifier les signatures", "Voyez qui a signé chaque PDF, quand, et si le document a changé ensuite."],
+    de: ["Signaturen prüfen", "Sieh, wer jede PDF wann signiert hat und ob das Dokument danach geändert wurde."],
+    pt: ["Revisar assinaturas", "Veja quem assinou cada PDF, quando e se o documento mudou depois."],
+    it: ["Controlla firme", "Guarda chi ha firmato ogni PDF, quando e se il documento è cambiato dopo."],
+    zh: ["查看签名", "查看每个 PDF 由谁签名、何时签名，以及之后是否被更改。"],
+    ja: ["署名を確認", "各 PDF の署名者と日時、署名後に変更されたかどうかを確認します。"],
+    ko: ["서명 확인", "각 PDF에 누가 언제 서명했는지, 이후 문서가 바뀌었는지 확인합니다."],
+    ru: ["Проверить подписи", "Показывает, кто и когда подписал каждый PDF и менялся ли документ после этого."],
+  },
 };
 
 export const documentToolCatalog = Object.fromEntries(Object.entries(texts).map(([id, languages]) => [

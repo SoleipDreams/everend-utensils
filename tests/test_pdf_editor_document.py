@@ -99,6 +99,7 @@ class EditorDocumentTests(unittest.TestCase):
         from cryptography.x509.oid import NameOID
         from pyhanko.pdf_utils.reader import PdfFileReader
         from pyhanko.sign.validation import validate_pdf_signature
+        from pyhanko_certvalidator import ValidationContext
 
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Everend Test")])
@@ -121,7 +122,9 @@ class EditorDocumentTests(unittest.TestCase):
         with self.output.open("rb") as signed:
             reader = PdfFileReader(signed)
             reader.decrypt("abrir")
-            status = validate_pdf_signature(reader.embedded_signatures[0])
+            embedded = reader.embedded_signatures[0]
+            # With its own context, so that the certificates of the system are not opened.
+            status = validate_pdf_signature(embedded, ValidationContext(trust_roots=[embedded.signer_cert], allow_fetching=False))
             self.assertTrue(status.intact and status.valid)
 
         # A protected source has to be rewritten before it can be signed.

@@ -12,7 +12,8 @@ from ..processors.audio_processor import AudioProcessor
 from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
 from ..processors.pdf_tools import PDFTools
-from ..processors.pdf_edit_script import PDFEditScript
+from ..processors.pdf_edit_script import PDFEditScript, review_for_agent
+from ..processors.pdf_signature import inspect_signatures, removal_details
 from ..processors.video_downloader import VideoDownloader
 from ..processors.video_converter import AUDIO_OUTPUT_CODECS, VideoConverter
 from ..utils.file_manager import OutputManager as FileManager, available_folder, available_path
@@ -103,7 +104,9 @@ class OperationService:
                 metadata["download_errors"] = errors
         elif operation == "merge_pdfs":
             output = self._output("pdf", files[0].stem, "fusionado", ".pdf")
+            signatures = [signature for path in files for signature in self._signatures(path)]
             outputs = [self.pdf_processor.merge_pdfs(files, output)]
+            metadata.update(removal_details(signatures))
         elif operation == "compare_pdfs":
             output = self._output("pdf", files[1].stem, "comparado", ".pdf")
             metadata.update(PDFTools.compare_pdfs(files[0], files[1], output, lambda value: self._report(progress_callback, 10 + int(value * 0.88)), token))
@@ -123,6 +126,16 @@ class OperationService:
         token.raise_if_cancelled()
         self._report(progress_callback, 100)
         return OperationResult(outputs, metadata)
+
+    # Reescriben el PDF, así que las firmas que tuviera dejan de valer. «edit_pdf» informa por su cuenta.
+    _REWRITES_PDF = frozenset({"split_pdf", "compress_pdf", "add_watermark", "ocr_pdf", "protect_pdf", "unlock_pdf"})
+
+    @staticmethod
+    def _signatures(source: Path, password: str = "") -> list[dict[str, Any]]:
+        try:
+            return inspect_signatures(source, password)
+        except Exception:  # noqa: BLE001 - si no se puede abrir, la propia operación explica el motivo
+            return []
 
     def _output(self, kind: str, stem: str, suffix: str, extension: str) -> Path:
         """Ruta libre: dos entradas con el mismo nombre nunca se pisan entre sí."""
@@ -196,7 +209,11 @@ class OperationService:
                 self._report_status(status_callback, prefix + message)
 
             try:
+                signatures = self._signatures(source, str(params.get("password") or "")) if operation in self._REWRITES_PDF else []
                 produced, details = self._process_file(source, operation, params, token, report_progress, report_status, shared_folder)
+                # Una compresión que no reduce el archivo entrega una copia idéntica, con sus firmas.
+                if signatures and produced and not (operation == "compress_pdf" and produced[0].read_bytes() == source.read_bytes()):
+                    details = {**details, **removal_details(signatures)}
                 token.raise_if_cancelled()
                 item.update(status="completed", output_files=[str(path) for path in produced], **details)
                 outputs.extend(produced)
@@ -333,6 +350,9 @@ class OperationService:
         if operation == "unlock_pdf":
             output = self._output("pdf", source.stem, "sin_clave", ".pdf")
             return [PDFTools.unlock_pdf(source, output, str(params["password"]))], {}
+        if operation == "review_signatures":
+            details = review_for_agent(source)
+            return [], details if details["signatures"] else {**details, "note": "El PDF no tiene firmas digitales."}
         if operation == "edit_pdf":
             output = self._output("pdf", source.stem, "editado", ".pdf")
             details = PDFEditScript().apply(source, output, params["edits"], progress_callback=report_progress, cancellation_token=token)

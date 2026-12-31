@@ -3,6 +3,7 @@ import { CircleAlert, CircleCheck, Clock, LoaderCircle } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Language } from "../i18n";
 import type { BatchItem } from "../types";
+import { SignatureResult } from "../signatures/SignatureList";
 import { batchCopy } from "./copy";
 import { baseName, repeatedFolders } from "./logic";
 
@@ -55,6 +56,7 @@ export function BatchResults({ items, language, emptyText, renderOutput }: { ite
         <details key={`${index}-${item.input}`} open={completed.length <= 3}>
           <summary><CircleCheck size={16} aria-hidden="true" /><span title={item.input}><ItemName path={item.input} folders={folders} /></span><small>{copy.results(item.output_files.length)}</small></summary>
           {item.output_files.length ? <div className="output-list">{item.output_files.map(renderOutput)}</div> : <p>{emptyText || copy.noOutputs}</p>}
+          <SignatureResult details={item} language={language} />
         </details>
       ))}
     </div>

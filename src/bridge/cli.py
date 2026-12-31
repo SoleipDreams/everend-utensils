@@ -191,6 +191,18 @@ class BridgeServer:
                 self.emit(response(identifier, type="error", ok=False, reason=str(exc)))
             return True
 
+        if command == "check_pdf_signatures":
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    check = PDFEditorProcessor().check_signatures(
+                        Path(str(payload.get("input_file", ""))), dict(payload.get("manifest") or {}),
+                        str(payload.get("password", "")), dict(payload.get("signature") or {}) or None,
+                    )
+                self.emit(response(identifier, type="result", ok=True, signature_check=check))
+            except Exception as exc:  # noqa: BLE001 - protocol errors must be serializable
+                self.emit(response(identifier, type="error", ok=False, reason=str(exc)))
+            return True
+
         if command == "extract_pdf_fonts":
             try:
                 with contextlib.redirect_stdout(sys.stderr):

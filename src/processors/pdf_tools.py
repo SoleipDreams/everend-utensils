@@ -13,6 +13,7 @@ from PIL import Image, ImageChops
 
 from .ocr_engine import OcrSession, OcrWord
 from .pdf_processor import PDFProcessor
+from .pdf_signature import remove_signatures
 from .xlsx_writer import write_workbook
 
 
@@ -69,6 +70,7 @@ class PDFTools:
                     _report(progress, done + 1, len(targets))
             if not words:
                 return {"pages": 0, "words": 0, "note": "No se reconoció texto en las páginas escaneadas."}
+            remove_signatures(document)
             document.subset_fonts()
             document.save(output, garbage=3, deflate=True)
         return {"pages": len(recognized), "words": words}
@@ -149,6 +151,7 @@ class PDFTools:
                 permissions |= fitz.PDF_PERM_COPY
             if allow_modify:
                 permissions |= fitz.PDF_PERM_MODIFY | fitz.PDF_PERM_ANNOTATE | fitz.PDF_PERM_FORM | fitz.PDF_PERM_ASSEMBLE
+            remove_signatures(document)
             # Con la clave de propietario se saltan los permisos: es aleatoria y no se conserva.
             document.save(output, garbage=3, deflate=True, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw=password, owner_pw=secrets.token_urlsafe(24), permissions=permissions)
         return output
@@ -164,6 +167,7 @@ class PDFTools:
                 raise ValueError("Este PDF no tiene contraseña.")
             if document.needs_pass and not document.authenticate(password):
                 raise PermissionError("La contraseña no es correcta.")
+            remove_signatures(document)
             document.save(output, garbage=3, deflate=True, encryption=fitz.PDF_ENCRYPT_NONE)
         return output
 

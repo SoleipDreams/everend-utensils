@@ -23,7 +23,10 @@ from ..utils.file_selection import expand_paths
 
 MAX_WAIT_SECONDS = 50
 FINAL_STATES = {"completed", "failed", "cancelled", "interrupted"}
-READ_ONLY_TOOLS = {"list_approved_folders", "list_approved_files", "list_jobs", "get_job", "wait_for_job", "inspect_pdf"}
+READ_ONLY_TOOLS = {"list_approved_folders", "list_approved_files", "list_jobs", "get_job", "wait_for_job", "inspect_pdf", "run_review_signatures"}
+
+# Lo que un trabajo cuenta de cada archivo, además de sus resultados.
+_DETAIL_KEYS = ("note", "edits", "warnings", "removed_signatures", "signatures", "empty_signature_fields")
 
 MANAGEMENT_TOOLS = (
     {
@@ -86,7 +89,7 @@ MANAGEMENT_TOOLS = (
     },
     {
         "name": "inspect_pdf",
-        "description": "Lee un PDF sin modificarlo: texto por página, tamaños, campos de formulario y páginas escaneadas. "
+        "description": "Lee un PDF sin modificarlo: texto por página, tamaños, campos de formulario, firmas y páginas escaneadas. "
         "Consúltala antes de run_edit_pdf.",
         "input_schema": {
             "type": "object",
@@ -297,12 +300,14 @@ def _job_summary(job: dict[str, Any]) -> dict[str, Any]:
         summary["failed_files"] = [{"input": item["input"], "error": item["error"]} for item in metadata["items"] if item["status"] == "failed"]
     items = metadata.get("items") or []
     notes = [
-        {"input": item["input"], **{key: item[key] for key in ("note", "edits", "warnings") if item.get(key)}}
+        {"input": item["input"], **{key: item[key] for key in _DETAIL_KEYS if item.get(key)}}
         for item in items
-        if any(item.get(key) for key in ("note", "edits", "warnings"))
+        if any(item.get(key) for key in _DETAIL_KEYS)
     ]
     if notes:
         summary["details"] = notes
+    if not items:
+        summary.update({key: metadata[key] for key in ("warnings", "removed_signatures") if metadata.get(key)})
     if job["operation_id"] == "compare_pdfs" and "identical" in metadata:
         summary["comparison"] = {key: value for key, value in metadata.items() if key not in {"operation_id", "label"}}
     if job.get("error"):
@@ -497,6 +502,8 @@ def create_server(store: Optional[JobStore] = None):
             "1) list_approved_folders para saber dónde puedes leer; 2) run_<operación> con input_files o, para un "
             "lote, input_folder y pattern; 3) si la respuesta no trae el resultado, wait_for_job con su job_id. "
             "Para modificar un PDF, lee primero su contenido con inspect_pdf y envía los cambios a run_edit_pdf. "
+            "Firmar es un acto de la persona: solo ella firma, desde la aplicación. Puedes revisar firmas y preparar un "
+            "campo vacío con add_signature_field, pero no pidas certificados ni sus contraseñas. "
             "Los originales nunca se modifican: cada resultado es un archivo nuevo y su ruta llega en output_files."
         ),
         on_list_tools=list_tools,

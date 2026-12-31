@@ -1,0 +1,10 @@
+.signature-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.45; text-align: left; }
+.signature-list li { display: grid; gap: 1px; padding-left: 10px; border-left: 3px solid var(--border); }
+.signature-list li[data-status="altered"], .signature-list li[data-status="broken"], .signature-list li[data-status="unreadable"] { border-left-color: var(--warning-border, #d9b35c); }
+.signature-list strong { overflow-wrap: anywhere; }
+.signature-result { display: grid; gap: 10px; }
+.signature-result p { margin: 0; }
+.signature-choice { display: grid; gap: 10px; }
+.signature-choice > strong { font-size: 12px; }
+.signature-options select { min-height: 36px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--editor-radius); color: var(--ink); background: var(--surface); color-scheme: inherit; }
+.signature-options label.signature-toggle { display: flex; align-items: center; gap: 8px; }
