@@ -297,9 +297,9 @@ def _job_summary(job: dict[str, Any]) -> dict[str, Any]:
         summary["failed_files"] = [{"input": item["input"], "error": item["error"]} for item in metadata["items"] if item["status"] == "failed"]
     items = metadata.get("items") or []
     notes = [
-        {"input": item["input"], **{key: item[key] for key in ("note", "edits", "warnings") if item.get(key)}}
+        {"input": item["input"], **{key: item[key] for key in ("note", "edits", "warnings", "warning_details") if item.get(key)}}
         for item in items
-        if any(item.get(key) for key in ("note", "edits", "warnings"))
+        if any(item.get(key) for key in ("note", "edits", "warnings", "warning_details"))
     ]
     if notes:
         summary["details"] = notes

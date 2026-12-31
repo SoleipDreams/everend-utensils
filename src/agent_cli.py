@@ -176,6 +176,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             code, payload = _run(args)
             failures = [f"ERROR {item['input']}: {item['error']}" for item in payload["metadata"].get("items", []) if item["status"] == "failed"]
             text = "\n".join([*payload["output_files"], *failures])
+            if not args.json:
+                for item in payload["metadata"].get("items", []):
+                    for warning in item.get("warnings") or []:
+                        print(f"AVISO {item['input']}: {warning}", file=sys.stderr)
     except (KeyError, ValueError, FileNotFoundError) as exc:
         code = 2
         payload = {"ok": False, "error": str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else str(exc)}

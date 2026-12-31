@@ -20,6 +20,9 @@ try:
 except ImportError:  # pragma: no cover - compatibility with older PyMuPDF
     import fitz  # type: ignore[no-redef]
 
+from .pdf_text_edit import ANNOTATION_REASON, DIRECTION_REASON, PageTextEditor, content_origins, is_upright, links_kept, make_warning, needs_shaping
+from .pdf_text_fonts import standard_font as _standard_font
+
 if TYPE_CHECKING:
     from ..core.models import CancellationToken
 
@@ -125,20 +128,6 @@ def _fallback_font_path(bold: bool = False, italic: bool = False) -> Path | None
 
 def _lacks_glyphs(font: fitz.Font, text: str) -> bool:
     return any(not character.isspace() and not font.has_glyph(ord(character)) for character in text)
-
-
-def _standard_font(name: str) -> fitz.Font | None:
-    """Built-in equivalent of a standard PDF font, which documents usually reference without embedding it.
-
-    Every viewer already draws these fonts with its own copy, so using one is not a substitution.
-    """
-    plain = re.sub(r"^[A-Z]{6}\+", "", name).lower().replace(" ", "")
-    match = re.fullmatch(r"(helvetica|arial(?:mt)?|times(?:-roman|newroman(?:ps)?(?:mt)?)?|courier(?:new(?:ps)?(?:mt)?)?)[-,]?(bold)?(italic|oblique)?(?:mt)?", plain)
-    if not match:
-        return None
-    family = {"h": ("helv", "hebo", "heit", "hebi"), "a": ("helv", "hebo", "heit", "hebi"),
-              "t": ("tiro", "tibo", "tiit", "tibi"), "c": ("cour", "cobo", "coit", "cobi")}[plain[0]]
-    return fitz.Font(family[int(bool(match[2])) + 2 * int(bool(match[3]))])
 
 
 def _open_pdf(path: Path, password: str = "") -> fitz.Document:
@@ -257,6 +246,11 @@ def _scanned_text_areas(page: fitz.Page, areas: list[fitz.Rect]) -> list[fitz.Re
     return result
 
 
+def _is_scanned_edit(item: dict[str, Any], scanned: list[fitz.Rect]) -> bool:
+    bounds = (item.get("payload") or {}).get("original_bounds") or [item.get("bounds")]
+    return any(_same_rect(_rect({"bounds": entry}), area, 0.01) for entry in bounds for area in scanned)
+
+
 def _paper_color(page: fitz.Page, area: fitz.Rect) -> tuple[float, float, float]:
     """The most frequent colour around some text, which is that of its background."""
     clip = ((area + (-2, -2, 2, 2)) * page.rotation_matrix) & page.rect
@@ -341,6 +335,9 @@ class PDFEditorProcessor:
                         font_xrefs[name].append(xref)
 
                 def matching_font_xref(name: str, text: str) -> int | None:
+                    type3 = re.fullmatch(r"Type3 \((\d+) 0 R\)", name)
+                    if type3 and any(int(type3[1]) in xrefs for xrefs in font_xrefs.values()):
+                        return int(type3[1])
                     candidates = font_xrefs.get(font_key(name), [])
                     if len(candidates) < 2:
                         return candidates[0] if candidates else None
@@ -399,6 +396,7 @@ class PDFEditorProcessor:
                         segments.append({**line, "bbox": bbox, "spans": spans})
                     return segments or [line]
 
+                own_letters = content_origins(page)
                 paragraph_counter = 0
                 current_paragraph_id: int | None = None
                 previous_line_bbox: tuple[float, float, float, float] | None = None
@@ -458,6 +456,9 @@ class PDFEditorProcessor:
                                     "paragraph_id": current_paragraph_id,
                                     "origin": list(span.get("origin", (x0, y1))),
                                     "flags": span.get("flags", 0),
+                                    # Text that the engine cannot rewrite yet, with the reason to show.
+                                    **({"locked_reason": DIRECTION_REASON} if not is_upright(line.get("dir", (1, 0)), line.get("wmode", 0))
+                                       else {"locked_reason": ANNOTATION_REASON} if own_letters is not None and tuple(round(value) for value in span["origin"]) not in own_letters else {}),
                                 }
                             )
                         previous_line_bbox = line_bbox
@@ -601,6 +602,8 @@ class PDFEditorProcessor:
 
         sources: dict[Path, fitz.Document] = {}
         result_document: fitz.Document | None = None
+        warnings: list[dict[str, Any]] = []
+        measured_fonts: dict[Any, Any] = {}
         try:
             main_document = _open_pdf(input_path, password)
             sources[input_path.resolve()] = main_document
@@ -698,27 +701,29 @@ class PDFEditorProcessor:
                     # Before anything else is added, so that positions match those of the source page.
                     self._edit_annotations(page, annotation_edits, sources.get(source_path), int(page_specs[page_index].get("source_index", 0)))
                     changed = [item for item in changed if item.get("type") != "edit_annotation"]
-                allow_fallback = bool((manifest.get("export_options") or {}).get("allow_font_fallback"))
+                # Letters that a font lacks are replaced and reported, unless the manifest forbids it.
+                allow_fallback = (manifest.get("export_options") or {}).get("allow_font_fallback") is not False
+
+                text_edits = [item for item in changed if item.get("type") in {"edit_text", "replace_text"}]
+                text_editor = PageTextEditor(page, sources.get(source_path), int(page_specs[page_index].get("source_index", 0)), allow_fallback, warnings, measured_fonts) if text_edits else None
 
                 # Images first: locating them relies on the page's original content stream.
                 moved_images = self._remove_edited_images(page, [item for item in changed if item.get("type") == "edit_image"])
-                text_edits = [item for item in changed if item.get("type") in {"edit_text", "replace_text"}]
                 edited_areas = [_page_rect(page, {"bounds": bounds}) for item in text_edits for bounds in (item.get("payload") or {}).get("original_bounds") or [item.get("bounds")]]
                 scanned_areas = _scanned_text_areas(page, edited_areas)
-                # The font of a scan cannot be recovered, so its text always uses a similar one.
-                allow_fallback = allow_fallback or bool(scanned_areas)
+                scanned_items = {id(item) for item in text_edits if scanned_areas and _is_scanned_edit(item, scanned_areas)}
                 papers = [_paper_color(page, rect) for rect in scanned_areas]
-                for rect in edited_areas:
-                    page.add_redact_annot(rect, fill=None, cross_out=False)
-                if edited_areas:
-                    page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+                if text_editor is not None:
+                    text_editor.remove([item for item in text_edits if id(item) not in scanned_items])
+                    text_editor.remove([item for item in text_edits if id(item) in scanned_items], hidden=True)
                 if scanned_areas:
                     # What is read there belongs to the scan, so its pixels have to go as well.
                     # Accents may rise above the recognized box, hence the margin.
                     for rect, paper in zip(scanned_areas, papers):
                         margin = min(rect.width, rect.height)
                         page.add_redact_annot(rect + (-margin * 0.05, -margin * 0.12, margin * 0.05, margin * 0.05), fill=paper, cross_out=False)
-                    page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS, graphics=fitz.PDF_REDACT_LINE_ART_NONE, text=fitz.PDF_REDACT_TEXT_NONE)
+                    with links_kept(page):
+                        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS, graphics=fitz.PDF_REDACT_LINE_ART_NONE, text=fitz.PDF_REDACT_TEXT_NONE)
 
                 # Edited originals are written back before any redaction runs. Otherwise a redaction
                 # drawn over an edited paragraph would leave the rewritten text readable below it.
@@ -735,10 +740,13 @@ class PDFEditorProcessor:
                     if item_type == "edit_image":
                         self._insert_edited_image(page, item, moved_images.get(id(item)))
                     else:
-                        self._apply_object(page, item, sources.get(source_path), allow_fallback)
+                        # The font of a scan cannot be recovered, so its text always uses a similar one.
+                        self._apply_object(page, item, sources.get(source_path), allow_fallback or id(item) in scanned_items, text_editor, id(item) in scanned_items)
                     pending_edits -= item_type in {"edit_text", "replace_text", "edit_image"}
                 if redactions:
                     self._apply_true_redactions(page, redactions)
+                if text_editor is not None:
+                    text_editor.close()
                 self._report(progress_callback, 25 + int(45 * (page_index + 1) / max(1, result_document.page_count)))
 
             # Object coordinates refer to the uncropped page, so the crop goes after them and
@@ -804,6 +812,8 @@ class PDFEditorProcessor:
                 "signed": bool(signature_result),
                 "signature": signature_result,
                 "encrypted": bool(encryption),
+                "warnings": [entry["message"] for entry in warnings],
+                "warning_details": warnings,
             }
         finally:
             if result_document is not None:
@@ -968,7 +978,8 @@ class PDFEditorProcessor:
             stream=buffer.getvalue(), keep_proportion=False,
         )
 
-    def _apply_object(self, page: fitz.Page, item: dict[str, Any], font_source: fitz.Document | None = None, allow_font_fallback: bool = False) -> None:
+    def _apply_object(self, page: fitz.Page, item: dict[str, Any], font_source: fitz.Document | None = None, allow_font_fallback: bool = False,
+                      text_editor: PageTextEditor | None = None, scanned: bool = False) -> None:
         item_type = str(item.get("type", ""))
         style = item.get("style") or {}
         payload = item.get("payload") or {}
@@ -989,6 +1000,13 @@ class PDFEditorProcessor:
             if (item_type == "edit_text" and isinstance(runs, list) and runs and "original_runs" in payload
                     and all(isinstance(run, dict) for run in runs)
                     and "".join(str(run.get("text", "")) for run in runs) == str(payload.get("text", ""))):
+                if text_editor is not None and not needs_shaping(str(payload.get("text", ""))):
+                    text_editor.allow_substitutes = allow_font_fallback
+                    text_editor.write(item, rect, runs, opacity=opacity, alignment=str(style.get("align", "left")), scanned=scanned)
+                    return
+                if text_editor is not None:
+                    text_editor.warnings.append(make_warning(page.number + 1, item.get("id"), "complex_script",
+                                                             "El texto usa una escritura que une o reordena sus letras. Revisa el resultado, porque su espaciado puede cambiar."))
                 original_runs = payload["original_runs"] if isinstance(payload["original_runs"], list) else []
                 baselines = _run_baselines(original_runs)
                 original_bounds = payload.get("original_bounds")

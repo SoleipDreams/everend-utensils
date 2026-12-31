@@ -72,6 +72,35 @@ Cada llamada espera hasta 20 segundos (`wait_seconds`) y devuelve el resultado s
 
 Acciones disponibles: `replace_text`, `add_text`, `highlight`, `underline`, `strikeout`, `redact`, `add_image`, `add_note`, `add_link`, `fill_form`, `rotate_pages`, `delete_pages`, `arrange_pages`, `bookmarks` y `document`. Las páginas empiezan en 1 y se numeran según el original. Las coordenadas son puntos desde la esquina superior izquierda.
 
+`replace_text` escribe con la fuente original y solo cambia las letras buscadas. Si algo ajeno a la edición fuera a cambiar, la operación falla y no genera el archivo. Lo que hubo que ajustar llega en `warnings`, como mensajes, y en `warning_details`, con esta forma:
+
+```json
+{
+  "page": 1,
+  "object_id": "edit-0",
+  "code": "letters_substituted",
+  "message": "La fuente «Calibri» no tiene la letra «Ž». Se escribió con «Calibri Regular».",
+  "font": "Calibri",
+  "replacement": "Calibri Regular",
+  "characters": "Ž"
+}
+```
+
+`page` y `object_id` son `null` si el aviso no corresponde a un lugar concreto. Los códigos son:
+
+| Código | Significado |
+|---|---|
+| `letters_substituted` | Faltaban letras en la fuente y solo esas se escribieron con otra |
+| `font_substituted` | La fuente original no se pudo reutilizar |
+| `text_expanded` | El texto usa más líneas o espacio libre que antes |
+| `text_shrunk` | El texto no cabía ni con el espacio libre y se redujo |
+| `text_locked` | Coincidencias que no se cambiaron, por estar inclinadas o en una anotación |
+| `text_not_visible` | El texto nuevo no se distingue del fondo |
+| `text_not_searchable` | Algunos caracteres se ven bien, pero pueden fallar al buscar o copiar |
+| `complex_script` | Escritura con letras que se unen o reordenan; conviene revisar el resultado |
+| `not_found` | No se encontró el texto buscado |
+| `text_in_metadata` | El texto censurado también aparece en los metadatos o marcadores |
+
 `redact` elimina el contenido, no solo lo cubre. Se ejecuta antes que las demás ediciones, se comprueba en el archivo generado y falla si no encuentra el texto. No reconoce texto dentro de imágenes: en documentos escaneados hay que indicar el área o usar antes `run_ocr_pdf`.
 
 ### Documentos escaneados, comparación y tablas
