@@ -68,6 +68,18 @@ class FactTests(TemporaryCase):
                 self.assertEqual((item["facts"]["kind"], item["name"]), (kind, name))
                 self.assertEqual(item["keep"], name == key)
 
+    @unittest.skipUnless(Path("C:/Windows/Fonts/arial.ttf").exists(), "Falta Arial")
+    def test_the_hyphen_of_arial(self):
+        """Esta fuente devuelve el guion como guion opcional, que no se ve."""
+        path = self.docs / "scan.pdf"
+        with fitz.open() as document:
+            page = document.new_page()
+            for index, line in enumerate(["COMERCIAL EJEMPLO ANDINO S.A.C.", "FACTURA ELECTRÓNICA", "F001-00001234", "Fecha de emisión: 14/02/2026"]):
+                page.insert_text((60, 70 + index * 22), line, fontname="ar", fontfile="C:/Windows/Fonts/arial.ttf")
+            self.assertIn("F001\u00ad", page.get_text())
+            document.save(path)
+        self.assertEqual(read_facts(path, OcrReader(no_ocr)).number.value, "F001-00001234")
+
     def test_the_customer_is_not_the_issuer(self):
         for key, ruc in (("factura", SELLER), ("honorarios", PERSON)):
             facts = read_facts(sample(self.docs, key), OcrReader())

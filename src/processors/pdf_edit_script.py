@@ -124,6 +124,19 @@ _KINDS: dict[str, Callable[[Any], bool]] = {
 }
 
 
+# Arial y otras fuentes comparten el dibujo de estos guiones, y el PDF devuelve cualquiera de ellos.
+_HYPHENS = "\u00ad\u2010\u2011-"
+_ANY_HYPHEN = re.compile(f"[{_HYPHENS}]")
+
+
+def find_areas(page: fitz.Page, text: str) -> list[fitz.Rect]:
+    """Dónde aparece un texto, sin distinguir los guiones que se ven iguales."""
+    areas: list[fitz.Rect] = []
+    for option in dict.fromkeys([text, *(_ANY_HYPHEN.sub(hyphen, text) for hyphen in _HYPHENS)]):
+        areas.extend(area for area in page.search_for(option) if area not in areas)
+    return areas
+
+
 def edits_schema() -> dict[str, Any]:
     """Esquema JSON plano: una sola forma de objeto, compatible con cualquier cliente."""
     properties: dict[str, Any] = {"action": {"type": "string", "enum": list(ACTIONS)}}
@@ -243,7 +256,7 @@ class PDFEditScript:
                 if "find" not in edit:
                     continue
                 pages = PDFEditScript._pages(edit, document.page_count)
-                if any(document[index].search_for(edit["find"]) for index in pages):
+                if any(find_areas(document[index], edit["find"]) for index in pages):
                     raise RuntimeError(f"Edición {number} (redact): el texto sigue presente tras la censura. No se generó un resultado seguro.")
                 if edit["find"].casefold() in hidden:
                     warnings.append(make_warning(None, None, "text_in_metadata", f"Edición {number} (redact): el texto también aparece en los metadatos o marcadores del PDF.", edit=number))
@@ -297,7 +310,7 @@ class PDFEditScript:
                 elif action in {"highlight", "underline", "strikeout", "redact", "add_link"}:
                     kind = {"redact": "redaction", "add_link": "link"}.get(action, action)
                     if "find" in edit:
-                        areas = [(index, rect) for index in targets for rect in document[index].search_for(edit["find"])]
+                        areas = [(index, rect) for index in targets for rect in find_areas(document[index], edit["find"])]
                     else:
                         areas = [(edit["page"] - 1, fitz.Rect(edit["x"], edit["y"], edit["x"] + edit["width"], edit["y"] + edit["height"]))]
                     matches = len(areas)
@@ -440,7 +453,7 @@ class PDFEditScript:
 
     def _replace(self, page: dict[str, Any], index: int, edit: dict[str, Any], paragraphs: dict[tuple[int, int], list[dict[str, Any]]]) -> tuple[int, list[str]]:
         """Devuelve cuántas veces se cambió el texto y los motivos por los que otras coincidencias quedaron igual."""
-        words = [re.escape(word) for word in edit["find"].split()]
+        words = [re.sub(rf"\\?[{_HYPHENS}]", f"[{_HYPHENS}]", re.escape(word)) for word in edit["find"].split()]
         pattern = re.compile(r"\s+".join(words), 0 if edit.get("match_case", True) else re.IGNORECASE)
         count = 0
         locked: list[str] = []

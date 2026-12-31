@@ -199,13 +199,15 @@ export function isTextEdited(item: PdfEditorObject): boolean {
 /** Letters whose accent is often left out when typing. In other scripts, such as Korean, the parts of a letter are not accents. */
 const ACCENTED = /[\p{Script=Latin}\p{Script=Greek}Ёё]/u;
 const MARK = /\p{M}/u;
+/** Fonts such as Arial draw the hyphen and the optional hyphen alike, and the text of the PDF brings the second one. */
+const HYPHEN = /[\u00ad\u2010\u2011]/;
 const foldedLetters = new Map<string, [string, string]>();
 
 /** A letter as it was written and without its accent, one character each so that positions stay valid. */
 function foldLetter(letter: string): [string, string] {
   let folded = foldedLetters.get(letter);
   if (!folded) {
-    folded = /\s/.test(letter) ? [" ", " "] : [letter.charAt(0), ACCENTED.test(letter) ? letter.normalize("NFD").charAt(0) : letter.charAt(0)];
+    folded = /\s/.test(letter) ? [" ", " "] : HYPHEN.test(letter) ? ["-", "-"] : [letter.charAt(0), ACCENTED.test(letter) ? letter.normalize("NFD").charAt(0) : letter.charAt(0)];
     foldedLetters.set(letter, folded);
   }
   return folded;

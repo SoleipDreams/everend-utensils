@@ -124,6 +124,26 @@ class EditScriptTests(TemporaryCase):
         self.assertIn("Referencia", raw)
         self.assertIn("Linea vecina que debe quedarse", raw)
 
+    @unittest.skipUnless(Path("C:/Windows/Fonts/arial.ttf").exists(), "Falta Arial")
+    def test_the_hyphen_of_arial_is_found(self):
+        """Esta fuente devuelve el guion como guion opcional: sin esto, la censura no encontraba el número."""
+        with fitz.open() as document:
+            page = document.new_page()
+            for index, line in enumerate(["Llama al 999-888-777 hoy", "Factura F001-0001234 pagada"]):
+                page.insert_text((60, 80 + index * 60), line, fontname="ar", fontfile="C:/Windows/Fonts/arial.ttf")
+            self.assertIn("999\u00ad888", page.get_text())
+            document.save(self.root / "guiones.pdf")
+        target = self.root / "resultado.pdf"
+        PDFEditScript().apply(self.root / "guiones.pdf", target, [
+            {"action": "redact", "find": "999-888-777"},
+            {"action": "replace_text", "find": "F001-0001234", "replace": "F002-0009876"},
+        ])
+        with fitz.open(target) as document:
+            text = document[0].get_text().replace("\u00ad", "-").replace("\xa0", " ")
+        self.assertNotIn("888", text)
+        self.assertIn("Llama al", text)
+        self.assertIn("Factura F002-0009876 pagada", text)
+
     def test_redaction_without_matches_fails_instead_of_pretending(self):
         with self.assertRaisesRegex(ValueError, "no se encontró"):
             self.edit({"action": "redact", "find": "inexistente"})

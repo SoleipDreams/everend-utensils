@@ -119,7 +119,8 @@ def _page_segments(page: fitz.Page) -> list[Segment]:
     result = []
     for block in page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]:
         for line in block.get("lines", []):
-            text = " ".join("".join(span["text"] for span in line["spans"]).split())
+            # Arial y otras fuentes comparten el dibujo del guion con el guion opcional, que es el que se extrae.
+            text = " ".join("".join(span["text"] for span in line["spans"]).replace("\u00ad", "-").split())
             if text and abs(line["dir"][1]) < 0.1:
                 result.append(Segment(text, *line["bbox"], page.number))
     return result

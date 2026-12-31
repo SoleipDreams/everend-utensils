@@ -176,6 +176,12 @@ it("compares text by its characters and style, not by its fragments", () => {
   expect(sameRuns([run], [{ ...run, flags: 16 }])).toBe(false);
 });
 
+describe("hyphens when searching", () => {
+  it("finds a number whose hyphen came as an optional hyphen", () => {
+    expect(findInText("Factura F001\u00ad0001234", "F001-0001234")).toEqual([[8, 20]]);
+  });
+});
+
 describe("accents when searching", () => {
   const found = (text: string, query: string) => findInText(text, query).map(([start, end]) => text.slice(start, end));
 
