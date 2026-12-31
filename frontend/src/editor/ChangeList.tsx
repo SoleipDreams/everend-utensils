@@ -29,7 +29,7 @@ function Comparison({ change, document, mainPath, mainDocument, labels: c }: { c
     const known = page?.kind === "source" && (page.source_path || mainPath) === mainPath;
     return <dl className="change-pictures">
       {known && <><dt>{c.changeBefore}</dt><dd><PageRegion document={mainDocument} pageIndex={page.source_index || 0} bounds={bounds} /></dd></>}
-      {change.kind === "imageReplaced" && <><dt>{c.changeAfter}</dt><dd><AssetImage path={String(object.payload.path || "")} contain /></dd></>}
+      {change.kind === "imageReplaced" && <><dt>{c.changeAfter}</dt><dd><AssetImage path={String(object.payload.path || "")} fit="fit" /></dd></>}
     </dl>;
   }
   const text = before ?? after;

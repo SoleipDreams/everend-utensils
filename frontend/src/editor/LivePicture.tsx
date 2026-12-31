@@ -15,10 +15,13 @@ export function LivePicture({ picture }: { picture: PagePicture }) {
   return <div ref={host} className="live-picture" aria-hidden="true" />;
 }
 
+/** The edges of a picture can be drawn a little outside of it. */
+const EDGE = 2;
+
 /** Shows the original page again where the picture is out of date. */
 export function OriginalRegion({ stage, bounds, zoom }: { stage: RefObject<HTMLElement>; bounds: PdfBounds; zoom: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const { x, y, width, height } = { x: bounds.x - 1, y: bounds.y - 1, width: bounds.width + 2, height: bounds.height + 2 };
+  const { x, y, width, height } = { x: bounds.x - EDGE, y: bounds.y - EDGE, width: bounds.width + 2 * EDGE, height: bounds.height + 2 * EDGE };
   useLayoutEffect(() => {
     const source = stage.current?.querySelector<HTMLCanvasElement>(".pdf-canvas-host canvas");
     const context = source?.width && canvas.current ? canvas.current.getContext("2d") : null;

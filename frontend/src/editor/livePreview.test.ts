@@ -32,9 +32,11 @@ describe("what is asked for", () => {
   });
 
   it("includes an image that changes everywhere from another page", () => {
-    const image = { ...paragraph(1), id: "i", page_id: "b", type: "edit_image" as const, payload: { action: "delete", scope: "all" } };
-    const { pages, objects } = previewRequest(page, [], original, 1, "true", undefined, [{ item: image, page: { ...page, id: "b" } }])!;
+    const image = { ...paragraph(1), id: "i", page_id: "b", type: "edit_image" as const, payload: { action: "delete", scope: "all", original_bounds: paragraph(1).bounds } };
+    const { pages, objects, states } = previewRequest(page, [], original, 1, "true", undefined, [{ item: { ...image, id: "i@a-x", page_id: "a" }, source: image, page: { ...page, id: "b" } }])!;
     expect([pages.map((item) => item.id), objects.map((item) => item.id)]).toEqual([["a", "b"], ["i"]]);
+    // The copy of the page is what the picture shows.
+    expect([...states.keys()]).toEqual(["i@a-x"]);
   });
 });
 

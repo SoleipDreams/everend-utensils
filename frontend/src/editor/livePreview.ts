@@ -2,6 +2,7 @@ import { useEffect, useMemo, useReducer, useRef } from "react";
 import { requestBridge } from "../bridge";
 import type { BridgeResponse } from "../types";
 import { isChanged } from "./changes";
+import { exportedObjects } from "./imageEdits";
 import { shownWarnings, type ExportWarning } from "./ExportWarnings";
 import type { DocumentEditManifestV1, PdfBounds, PdfEditorDocument, PdfEditorObject, PdfInspection, PdfPageDescriptor } from "./types";
 
@@ -17,6 +18,8 @@ export type PagePicture = {
   drawn: ReadonlyMap<string, PdfBounds>;
   warnings: ExportWarning[];
 };
+/** A change of an image that is repeated in this page, with the change that it comes from and its page. */
+export type Repeated = { item: PdfEditorObject; source: PdfEditorObject; page: PdfPageDescriptor };
 /** What to ask for. The same key always gives the same picture. */
 export type PreviewRequest = { key: string; scale: number; pageId: string; states: ReadonlyMap<string, string>; pages: PdfPageDescriptor[]; objects: PdfEditorObject[] };
 export type PageLive = { picture: PagePicture | null; warnings: ReadonlyMap<string, ExportWarning[]> };
@@ -47,12 +50,13 @@ function withoutText(item: PdfEditorObject): PdfEditorObject { return { ...item,
 function bare({ text_blocks: _text, image_blocks: _images, annotations: _annotations, crop: _crop, ...page }: PdfPageDescriptor): PdfPageDescriptor { return { ...page, rotation: 0 }; }
 
 /** Null when the page is still as in the original, which is already on screen. */
-export function previewRequest(page: PdfPageDescriptor, objects: PdfEditorObject[], original: PdfEditorDocument, scale: number, options: string, typing?: string, elsewhere: Array<{ item: PdfEditorObject; page: PdfPageDescriptor }> = []): PreviewRequest | null {
+export function previewRequest(page: PdfPageDescriptor, objects: PdfEditorObject[], original: PdfEditorDocument, scale: number, options: string, typing?: string, repeated: Repeated[] = []): PreviewRequest | null {
   const changed = objects.filter((item) => isChanged(item, original));
-  if (!changed.length && !elsewhere.length) return null;
-  const pages = [page, ...new Set(elsewhere.map((item) => item.page))].map(bare);
-  const states = new Map(changed.map((item) => [item.id, item.id === typing ? REMOVED : stateOf(item)]));
-  const sent = [...changed.map((item) => item.id === typing ? withoutText(item) : item), ...elsewhere.map(({ item }) => item)];
+  if (!changed.length && !repeated.length) return null;
+  const elsewhere = repeated.filter(({ source }) => source.page_id !== page.id);
+  const pages = [page, ...new Set(elsewhere.map((entry) => entry.page))].map(bare);
+  const states = new Map([...changed.map((item) => [item.id, item.id === typing ? REMOVED : stateOf(item)] as const), ...repeated.map(({ item }) => [item.id, stateOf(item)] as const)]);
+  const sent = exportedObjects([...changed.map((item) => item.id === typing ? withoutText(item) : item), ...new Set(elsewhere.map(({ source }) => source))]);
   return { key: [JSON.stringify(pages), options, ...sent.map(stateOf)].join("\n"), scale, pageId: page.id, states, pages, objects: sent };
 }
 
@@ -172,10 +176,12 @@ export function liveView(picture: PagePicture | null, objects: PdfEditorObject[]
 }
 
 /** Real pictures of the pages in view, kept up to date with the document. */
-export function useLivePreview({ inspection, document, original, password, allowFontFallback, zoom, visible, typing, paused }: {
+export function useLivePreview({ inspection, document, original, password, allowFontFallback, zoom, visible, repeated, typing, paused }: {
   inspection: PdfInspection | null; document: PdfEditorDocument; original: PdfEditorDocument | null; password: string; allowFontFallback: boolean; zoom: number;
   /** Pages on screen, the most important first. */
   visible: PdfPageDescriptor[];
+  /** Images that change because another one does, by page. */
+  repeated: ReadonlyMap<string, PdfEditorObject[]>;
   /** Object with the caret. */
   typing: string | null;
   /** During a drag the page only shows what is being dragged. */
@@ -194,15 +200,14 @@ export function useLivePreview({ inspection, document, original, password, allow
   useEffect(() => { loader?.restart(); return () => loader?.stop(); }, [loader]);
 
   const scale = Math.round(Math.max(MIN_SCALE, Math.min(MAX_SCALE, zoom * Math.min(window.devicePixelRatio || 1, 2))) * 100) / 100;
-  // A change of an image wherever it appears is seen in other pages too.
-  const everywhere = original ? document.objects.filter((item) => item.payload.scope === "all" && isChanged(item, original)) : [];
   const pages = visible.map((page) => {
-    const elsewhere = everywhere.flatMap((item) => {
-      const other = item.page_id === page.id ? undefined : document.pages.find(({ id }) => id === item.page_id);
-      return other ? [{ item, page: other }] : [];
+    const copies = (repeated.get(page.id) || []).flatMap((item) => {
+      const source = document.objects.find(({ id }) => item.id.startsWith(`${id}@`));
+      const other = source && document.pages.find(({ id }) => id === source.page_id);
+      return source && other ? [{ item, source, page: other }] : [];
     });
     const objects = document.objects.filter((item) => item.page_id === page.id).sort((left, right) => left.z_index - right.z_index);
-    const request = (caret?: string) => original ? previewRequest(page, objects, original, scale, String(allowFontFallback), caret, elsewhere) : null;
+    const request = (caret?: string) => original ? previewRequest(page, objects, original, scale, String(allowFontFallback), caret, copies) : null;
     const complete = request();
     const typed = typing && complete?.states.has(typing) && objects.find((item) => item.id === typing)?.type === "edit_text" ? request(typing) : null;
     return { page, objects, complete, shown: typed || complete };

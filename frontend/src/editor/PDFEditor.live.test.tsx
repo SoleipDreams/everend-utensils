@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => {
   const block = (text: string, y: number, id: number, extra = {}) => ({ text, bounds: { x: 20, y, width: 120, height: 14 }, origin: [20, y + 11], font: "Arial", font_xref: 5, size: 11, color: 0, flags: 0, paragraph_id: id, ...extra });
   const inspection = {
     path: "source.pdf", name: "source.pdf", fingerprint: "abc", forms: [], fonts: [], metadata: {}, signatures: [], page_count: 1, image_count: 0, text_block_count: 2, size: 100, table_of_contents: [], has_xfa: false, encrypted: false,
-    pages: [{ id: "source-0", source_index: 0, width: 300, height: 400, rotation: 0, image_blocks: [], text_blocks: [block("Contrato anual", 40, 1), block("Firma del cliente", 200, 2, { alignment: "center" })] }],
+    pages: [{ id: "source-0", source_index: 0, width: 300, height: 400, rotation: 0, image_blocks: [{ id: "one", xref: 7, occurrences: 2, bounds: { x: 20, y: 300, width: 40, height: 40 } }, { id: "two", xref: 7, occurrences: 2, bounds: { x: 100, y: 300, width: 40, height: 40 } }], text_blocks: [block("Contrato anual", 40, 1), block("Firma del cliente", 200, 2, { alignment: "center" })] }],
   };
   return { inspection, previews: [] as unknown[], reply: undefined as unknown, startExport: vi.fn(async (..._args: unknown[]) => ({ ok: true })) };
 });
@@ -184,4 +184,18 @@ it("lists the changes before exporting, goes to each one and takes back only tha
   fireEvent.click(screen.getAllByRole("button", { name: /Deshacer este cambio/ })[0]);
   expect(screen.getAllByRole("button", { name: /Deshacer este cambio/ })).toHaveLength(1);
   expect((await exported()).map((item) => item.payload.text)).toEqual(["Firma del proveedor"]);
+});
+
+it("draws the change of an image, and of its copies, until the real page arrives", async () => {
+  let arrive = () => {};
+  mocks.reply = (request: Preview) => new Promise((resolve) => { arrive = () => resolve(picture(request)); });
+  fireEvent.click(screen.getAllByRole("button", { name: "Seleccionar imagen del PDF" })[0]);
+  fireEvent.click(await screen.findByRole("button", { name: "Cambiar todas" }));
+  fireEvent.click(screen.getByRole("button", { name: "Voltear en horizontal" }));
+  expect(document.querySelectorAll(".image-repeated-preview")).toHaveLength(1);
+  await waitFor(() => expect(previews.length).toBeGreaterThan(0));
+  expect(previews[0].manifest.objects).toMatchObject([{ payload: { image_id: "one", flip_x: true, scope: "all" } }]);
+  await act(async () => arrive());
+  await waitFor(() => expect(shown()).not.toBeNull());
+  expect(document.querySelectorAll(".image-repeated-preview, .object-content, .edit-text-mask")).toHaveLength(0);
 });

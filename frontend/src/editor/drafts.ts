@@ -1,6 +1,6 @@
 import type { PdfEditorDocument } from "./types";
 
-const DRAFT_PREFIX = "everend-pdf-editor-draft:";
+export const DRAFT_PREFIX = "everend-pdf-editor-draft:";
 
 export type LocalPdfDraft = {
   path: string;

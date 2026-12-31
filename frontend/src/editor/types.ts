@@ -23,6 +23,19 @@ export type PdfBookmark = { title: string; page_id: string | null; level: number
 /** Never part of the document, because the document is stored in local drafts. */
 export type PdfEncryption = { user_password: string; owner_password?: string; allow_print: boolean; allow_copy: boolean; allow_modify: boolean };
 
+/** An image that the page draws. Drafts of older versions only have its place. */
+export type PdfImageBlock = {
+  id: string;
+  bounds: PdfBounds;
+  xref?: number;
+  /** Corners of the complete picture, which the page may show only in part. */
+  quad?: Array<[number, number]>;
+  opacity?: number;
+  tilted?: boolean;
+  occurrences?: number;
+  blocked_actions?: Record<string, { code: string; message: string }>;
+};
+
 export type PdfPageDescriptor = {
   id: string;
   kind: "source" | "blank" | "image";
@@ -34,7 +47,7 @@ export type PdfPageDescriptor = {
   rotation: number;
   crop?: PdfBounds;
   annotations?: PdfAnnotation[];
-  image_blocks?: Array<{ id: string; bounds: PdfBounds }>;
+  image_blocks?: PdfImageBlock[];
   text_blocks?: Array<{
     text: string;
     bounds: PdfBounds;

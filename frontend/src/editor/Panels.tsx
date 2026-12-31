@@ -16,11 +16,11 @@ function NumberInput({ value, onChange, onFocus, min }: { onFocus?: () => void; 
   }} />;
 }
 
-const ROTATABLE = new Set(["text", "stamp", "image", "signature_visual", "shape", "ink"]);
+const ROTATABLE = new Set(["text", "stamp", "image", "signature_visual", "edit_image", "shape", "ink"]);
 const FONT_VARIANTS: Record<string, [string, string, string, string]> = { helv: ["helv", "hebo", "heit", "hebi"], times: ["tiro", "tibo", "tiit", "tibi"], courier: ["cour", "cobo", "coit", "cobi"] };
 
-export function ObjectProperties({ object, onChange, onDelete, onRevert, onReplaceImage, onRestoreProportions, labels: c }: {
-  object: PdfEditorObject; onChange: (changes: Partial<PdfEditorObject>, field: string) => void; onDelete: () => void; onRevert: () => void; onReplaceImage: () => void; onRestoreProportions: () => void; labels: EditorLabels;
+export function ObjectProperties({ object, onChange, onDelete, onRevert, onReplaceImage, onRestoreProportions, imageTools, labels: c }: {
+  imageTools?: ReactNode; object: PdfEditorObject; onChange: (changes: Partial<PdfEditorObject>, field: string) => void; onDelete: () => void; onRevert: () => void; onReplaceImage: () => void; onRestoreProportions: () => void; labels: EditorLabels;
 }) {
   const updateBounds = (key: keyof PdfBounds, value: number) => onChange({ bounds: { ...object.bounds, [key]: value } }, key);
   const [linked, setLinked] = useState(true);
@@ -71,6 +71,8 @@ export function ObjectProperties({ object, onChange, onDelete, onRevert, onRepla
       <button className="secondary-button compact" onClick={onReplaceImage}><ImagePlus size={15} />{c.replaceImage}</button>
       {deleted ? <p className="property-hint">{c.imageDeleted}</p> : <button className="danger-property" onClick={onDelete}><ImageOff size={15} />{c.deleteImage}</button>}
     </div>}
+    {type === "image" && <div className="property-actions"><button className="secondary-button compact" onClick={onReplaceImage}><ImagePlus size={15} />{c.replaceImage}</button></div>}
+    {imageTools}
     {["text", "stamp", "note"].includes(type) && <label>{c.text}<textarea value={String(object.payload.text || "")} onChange={(event) => updatePayload({ text: event.target.value })} /></label>}
     {type === "stamp" && <div className="stamp-presets">{[c.approved, c.reviewed, c.confidential, c.draft, c.paid].map((text) => <button key={text} onClick={() => updatePayload({ text })}>{text}</button>)}</div>}
     {type === "link" && <label>URL<input value={String(object.payload.url || "")} onChange={(event) => updatePayload({ url: event.target.value })} /></label>}
@@ -96,7 +98,6 @@ export function ObjectProperties({ object, onChange, onDelete, onRevert, onRepla
     {type === "stamp" && <label className="check-row"><input type="checkbox" checked={Boolean(object.payload.border)} onChange={(event) => updatePayload({ border: event.target.checked })} />{c.border}</label>}
     {type === "shape" && !["line", "arrow"].includes(String(object.payload.shape)) && <label className="check-row"><input type="checkbox" checked={Boolean(object.style.filled)} onChange={(event) => updateStyle({ filled: event.target.checked })} />{c.filled}</label>}
     {(type === "redaction" || (type === "shape" && object.style.filled)) && <label>{c.fill}<input type="color" value={object.style.fill || "#ffffff"} onChange={(event) => updateStyle({ fill: event.target.value })} /></label>}
-    {(["image", "signature_visual"].includes(type) || (type === "edit_image" && object.payload.action === "replace")) && <label className="check-row"><input type="checkbox" checked={object.payload.keep_proportion !== false} onChange={(event) => updatePayload({ keep_proportion: event.target.checked })} />{c.keepProportion}</label>}
     {["text", "edit_text", "stamp", "ink", "shape", "highlight", "underline", "strikeout", "note"].includes(type) && <label>{c.opacity}<input type="range" min="0.1" max="1" step="0.05" value={object.style.opacity ?? 1} onChange={(event) => updateStyle({ opacity: Number(event.target.value) })} /></label>}
     {!deleted && <div className="property-grid">
       <label>X<NumberInput value={object.bounds.x} onChange={(value) => updateBounds("x", value)} /></label>

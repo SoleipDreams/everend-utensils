@@ -3,6 +3,8 @@
 .live-picture img { display: block; width: 100%; height: 100%; }
 .original-region { position: absolute; z-index: 3; background: #fff; pointer-events: none; }
 ::highlight(held-text) { color: HighlightText; background: Highlight; }
+/* The copies of an image that changes everywhere go over what covers the original ones. */
+.page-stage .image-repeated-preview { z-index: 4; }
 /* Centred text can grow beyond its box, which already has a frame of its own. */
 .inline-rich-editor.wider { outline: none; }
 

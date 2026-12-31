@@ -1,5 +1,5 @@
 import { unionBounds } from "./geometry";
-import { isImageEdited } from "./ObjectView";
+import { isImageEdited } from "./imageEdits";
 import { applyMutation, type EditorMutation } from "./store";
 import { isTextEdited, sameRuns } from "./textEdits";
 import type { PdfAnnotation, PdfBounds, PdfEditorDocument, PdfEditorObject } from "./types";

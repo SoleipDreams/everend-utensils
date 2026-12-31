@@ -34,6 +34,7 @@ from ..processors.pdf_editor_processor import PDFEditorProcessor
 from ..processors.video_converter import VideoConverter
 from ..utils.config import Config
 from ..utils.file_selection import describe_file, expand_paths
+from .preview import PreviewQueue
 from .protocol import list_image_formats, list_tools, request_id, response, validate_files
 
 
@@ -46,6 +47,7 @@ class BridgeServer:
         self._write_lock = threading.Lock()
         self._stop = threading.Event()
         self._protocol_stdout = sys.stdout
+        self._previews = PreviewQueue(self.emit)
         self._job_store = JobStore()
         recover_abandoned_jobs(self._job_store)
         self._jobs = JobManager(self._job_store, event_callback=self.emit)
@@ -213,6 +215,10 @@ class BridgeServer:
                 self.emit(response(identifier, type="result", ok=True, fonts=fonts))
             except Exception as exc:  # noqa: BLE001 - protocol errors must be serializable
                 self.emit(response(identifier, type="error", ok=False, reason=str(exc)))
+            return True
+
+        if command == "preview_pdf_page":
+            self._previews.submit(payload)
             return True
 
         if command == "export_pdf_session":
@@ -557,6 +563,7 @@ class BridgeServer:
     def shutdown(self) -> None:
         self._jobs.shutdown(interrupt_all=True)
         self._stop_mcp_http()
+        self._previews.close()
         for token in self._tokens.values():
             token.cancel()
         for worker in self._threads.values():
@@ -569,6 +576,11 @@ def main() -> None:
         from ..agent_cli import main as cli_main
 
         sys.exit(cli_main(arguments[1:]))
+    if arguments[:1] == ["--preview-worker"]:
+        from .preview import main as preview_main
+
+        preview_main()
+        return
     if "--mcp" in arguments:
         from ..mcp.server import main as mcp_main
 

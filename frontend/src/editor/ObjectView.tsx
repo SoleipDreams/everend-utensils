@@ -2,10 +2,11 @@ import type { ReactNode } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { ImageOff, Link, MessageSquare } from "lucide-react";
 import { RichTextPreview, type FontSource } from "./RichTextEditor";
-import { AssetImage, PageRegion } from "./sources";
-import { mapFromOriginal, sameBounds, type Point } from "./geometry";
+import { ImageView } from "./ImageView";
+import { isImageEdited } from "./imageEdits";
+import { mapFromOriginal, type Point } from "./geometry";
 import { isTextEdited, linePlacement } from "./textEdits";
-import type { PdfAnnotation, PdfBounds, PdfEditorObject } from "./types";
+import type { PdfAnnotation, PdfBounds, PdfEditorObject, PdfPageDescriptor } from "./types";
 
 export function textStyle(item: PdfEditorObject, zoom: number) {
   const fontName = item.style.font_name || "helv";
@@ -63,13 +64,8 @@ function AnnotationPreview({ item, bounds, zoom }: { item: PdfEditorObject; boun
   }
 }
 
-/** An existing image only needs drawing once it differs from the page below. */
-export function isImageEdited(item: PdfEditorObject) {
-  return item.payload.action !== "move" || !sameBounds(item.bounds, item.payload.original_bounds as PdfBounds);
-}
-
-export function ObjectView({ item, bounds, zoom, fontSource, pageDocument, pageIndex }: {
-  item: PdfEditorObject; bounds: PdfBounds; zoom: number; fontSource?: FontSource; pageDocument: PDFDocumentProxy | null; pageIndex: number;
+export function ObjectView({ item, bounds, zoom, fontSource, pageDocument, page }: {
+  item: PdfEditorObject; bounds: PdfBounds; zoom: number; fontSource?: FontSource; pageDocument: PDFDocumentProxy | null; page: PdfPageDescriptor;
 }): ReactNode {
   const width = bounds.width * zoom;
   const height = bounds.height * zoom;
@@ -86,11 +82,10 @@ export function ObjectView({ item, bounds, zoom, fontSource, pageDocument, pageI
     case "text": return <span style={textStyle(item, zoom)}>{String(item.payload.text || "")}</span>;
     case "stamp": return <span className="stamp-preview" style={{ ...textStyle(item, zoom), height: "100%", border: item.payload.border ? `${strokeWidth}px solid ${color}` : undefined }}>{String(item.payload.text || "")}</span>;
     case "image":
-    case "signature_visual": return <AssetImage path={String(item.payload.path || "")} contain={item.payload.keep_proportion !== false} />;
+    case "signature_visual": return <ImageView item={item} bounds={bounds} zoom={zoom} page={page} pageDocument={pageDocument} />;
     case "edit_image":
       if (item.payload.action === "delete") return <span className="image-deleted"><ImageOff size={18} /></span>;
-      if (item.payload.action === "replace") return <AssetImage path={String(item.payload.path || "")} contain={item.payload.keep_proportion !== false} />;
-      return isImageEdited(item) ? <PageRegion document={pageDocument} pageIndex={pageIndex} bounds={item.payload.original_bounds as PdfBounds} /> : null;
+      return isImageEdited(item) ? <ImageView item={item} bounds={bounds} zoom={zoom} page={page} pageDocument={pageDocument} /> : null;
     case "edit_annotation": return isAnnotationRedrawn(item) && item.payload.action !== "delete" ? <AnnotationPreview item={item} bounds={bounds} zoom={zoom} /> : null;
     case "ink": {
       const map = mapFromOriginal(item, bounds);
