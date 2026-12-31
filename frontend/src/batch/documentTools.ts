@@ -52,6 +52,18 @@ const texts: Record<string, Record<Language, [label: string, description: string
     ko: ["PDF 보호", "비밀번호를 설정하고 사본에 허용할 작업을 선택합니다."],
     ru: ["Защитить PDF", "Задайте пароль и выберите, что разрешено делать с копией."],
   },
+  redact_personal_data: {
+    en: ["Hide personal data", "Find identity numbers, emails, phones, accounts and names in a PDF. You choose, and they are really removed from a copy."],
+    es: ["Ocultar datos personales", "Encuentra documentos de identidad, correos, teléfonos, cuentas y nombres en un PDF. Tú eliges y se eliminan de verdad en una copia."],
+    fr: ["Masquer les données personnelles", "Trouvez pièces d'identité, e-mails, téléphones, comptes et noms dans un PDF. Vous choisissez, et ils sont vraiment supprimés d'une copie."],
+    de: ["Personenbezogene Daten verbergen", "Findet Ausweisnummern, E-Mails, Telefonnummern, Konten und Namen in einer PDF. Du wählst aus, und sie werden in einer Kopie wirklich entfernt."],
+    pt: ["Ocultar dados pessoais", "Encontre documentos de identidade, e-mails, telefones, contas e nomes em um PDF. Você escolhe e eles são realmente removidos em uma cópia."],
+    it: ["Nascondi dati personali", "Trova documenti d'identità, e-mail, telefoni, conti e nomi in un PDF. Scegli tu e vengono davvero eliminati da una copia."],
+    zh: ["隐藏个人信息", "在 PDF 中查找证件号、电子邮件、电话、账户和姓名。由您选择，并在副本中真正删除。"],
+    ja: ["個人情報を隠す", "PDF 内の身分証番号、メール、電話、口座、名前を探します。選んだものをコピーから実際に削除します。"],
+    ko: ["개인정보 숨기기", "PDF에서 신분증 번호, 이메일, 전화번호, 계좌, 이름을 찾습니다. 선택한 항목은 사본에서 실제로 삭제됩니다."],
+    ru: ["Скрыть личные данные", "Находит в PDF номера документов, эл. почту, телефоны, счета и имена. Выбранное действительно удаляется из копии."],
+  },
   unlock_pdf: {
     en: ["Remove password", "Create a copy without a password. You need to know the current one."],
     es: ["Quitar contraseña", "Crea una copia sin contraseña. Necesitas conocer la actual."],

@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import { lazy, type ComponentType } from "react";
 import type { Language } from "../i18n";
 
 export type ReviewPanelProps = {
@@ -12,4 +12,6 @@ export type ReviewPanelProps = {
 };
 
 /** Tools that show a proposal in place of the usual settings. */
-export const reviewPanels: Record<string, ComponentType<ReviewPanelProps> | undefined> = {};
+export const reviewPanels: Record<string, ComponentType<ReviewPanelProps> | undefined> = {
+  redact_personal_data: lazy(() => import("./privacy/PrivacyPanel")),
+};
