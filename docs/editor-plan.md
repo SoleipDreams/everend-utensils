@@ -57,7 +57,7 @@ Límites que quedan:
 - Si ninguna fuente tiene un carácter, el motivo aparece al exportar y no mientras se escribe.
 - Las imágenes inclinadas no se pueden recortar.
 
-## Etapa 3: herramientas del día a día
+## Etapa 3: herramientas del día a día (hecha)
 
 1. **Ocultar datos personales:** propone lo encontrado y censura solo lo que la persona confirma.
 2. **Rellenar en serie:** una plantilla PDF y un Excel generan un documento por fila.
@@ -65,10 +65,10 @@ Límites que quedan:
 4. **Escanear con el celular:** endereza, recorta, limpia sombras y reconoce el texto de fotos.
 5. **Firmar PDF** y **Revisar firmas** como herramientas propias, también por lotes.
 
-## Etapa 4: certificados del sistema
+## Etapa 4: certificados del sistema (falta la prueba con una tarjeta real)
 
 - Certificados instalados en Windows.
-- DNIe y tokens. Hace falta probar con una tarjeta y un lector reales, y quizá una dependencia nueva.
+- DNIe y tokens, a través de Windows y del controlador de cada tarjeta. No hizo falta una dependencia nueva. Solo se ha probado con certificados temporales: queda comprobarlo con una tarjeta y un lector reales.
 - Sello de tiempo, desactivado de forma predeterminada porque usa Internet.
 
 La validez legal de una firma depende del certificado y de las normas de cada país. No se afirmará sin una revisión especializada.

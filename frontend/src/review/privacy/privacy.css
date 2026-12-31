@@ -51,7 +51,7 @@
 .privacy-mark { position: absolute; border: 1.5px dashed #b3261e; background: #b3261e14; }
 .privacy-mark.is-chosen { border: 0; background: #000000d9; }
 .privacy-mark.is-focused { outline: 3px solid #f2a516; outline-offset: 2px; }
-.privacy-result { display: grid; gap: 10px; }
+.privacy-result { display: grid; gap: 10px; margin-top: 18px; }
 .privacy-result p { margin: 0; }
 .privacy-result ul { display: grid; gap: 4px; margin-top: 4px; color: var(--batch-muted); font-size: 12px; line-height: 1.45; }
 .privacy-check { display: flex; gap: 9px; }

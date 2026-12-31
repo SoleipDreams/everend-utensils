@@ -48,7 +48,7 @@ Antes de separar estas funciones, definir un registro local común de trabajo co
 
 Hecho: organizador de páginas, rangos al dividir, censura permanente, búsqueda y reemplazo, edición de imágenes, opciones de documento, OCR, contraseñas y permisos, marcadores, anotaciones existentes, vista continua, comparación de versiones y tablas a Excel.
 
-Las etapas del editor visual están en el [plan del editor](editor-plan.md); las dos primeras están hechas.
+Las etapas del editor visual están en el [plan del editor](editor-plan.md); las cuatro están hechas, salvo la prueba de la firma con una tarjeta real.
 
 Pendiente, por orden sugerido:
 

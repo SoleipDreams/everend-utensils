@@ -16,6 +16,14 @@
 - **Tablas a Excel:** guarda cada tabla en una hoja, también en documentos escaneados después del OCR.
 - **Proteger PDF** y **Quitar contraseña:** cifrado AES-256 y permisos. Las contraseñas no se guardan en el historial.
 
+### Herramientas del día a día
+
+- **Ocultar datos personales:** busca documentos de identidad, correos, teléfonos, cuentas, tarjetas y las palabras que indiques. Elimina de una copia solo lo que confirmes y comprueba que ya no se pueda extraer.
+- **Rellenar en serie:** una plantilla PDF y una tabla de Excel o CSV generan un documento por fila, con vista previa.
+- **Ordenar y renombrar:** propone nombres según la fecha, el tipo, el número y el emisor. Crea copias, o cambia el nombre de los originales y permite deshacerlo.
+- **Escanear con el celular:** convierte fotos de documentos en un PDF recto, recortado, sin sombras y con texto buscable.
+- **Firmar PDF:** firma varios archivos con un archivo de certificado, un certificado de Windows, un DNIe o un token. Windows pide el PIN; la aplicación no lo recibe. El sello de tiempo es opcional y está desactivado.
+
 ### Aplicación instalada
 
 - Los archivos y carpetas con tildes, «ñ» u otros alfabetos en su nombre se abren correctamente.
@@ -47,6 +55,9 @@
 - Nuevas herramientas MCP `inspect_pdf`, `run_edit_pdf` y `wait_for_job`, y procesamiento de carpetas completas.
 - Nuevo comando `everend` con salida JSON.
 - `run_edit_pdf` puede reemplazar los marcadores del documento, cambiar imágenes existentes y preparar campos de firma. Una IA puede revisar firmas, pero no firmar.
+- Las herramientas que proponen cambios aceptan `preview_only`, que devuelve la propuesta sin crear archivos. Los datos personales llegan enmascarados.
+- Buscar, reemplazar y censurar un texto encuentra también los guiones que algunas fuentes, como Arial, guardan de otra forma.
+- Cancelar un trabajo ya no provoca un error en el motor.
 - Los avisos llegan también en `warning_details`, con página, objeto y código.
 
 ### Idiomas
