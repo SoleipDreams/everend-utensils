@@ -3,7 +3,7 @@ import { createObject, type EditorMutation } from "./store";
 import { groupTextLines, paragraphAlignment, type PdfTextSpan } from "./textLayout";
 import type { PdfBounds, PdfEditorDocument, PdfEditorObject, PdfPageDescriptor } from "./types";
 
-export type TextRun = { text: string; font?: string; font_xref?: number | null; size?: number; color?: number; flags?: number; bounds?: PdfBounds; origin?: [number, number]; ascender?: number | null; descender?: number | null };
+export type TextRun = { text: string; font?: string; font_xref?: number | null; size?: number; color?: number; flags?: number; bounds?: PdfBounds; origin?: [number, number]; ascender?: number | null; descender?: number | null; script?: "super" | "sub" };
 /** A match is either in a paragraph of the PDF or in a text object added by the user. */
 export type TextMatch = { pageId: string; paragraphId?: number; objectId?: string; start: number; end: number; rects: PdfBounds[]; before?: string; found?: string; after?: string; locked?: boolean };
 export type FindOptions = { matchCase?: boolean; wholeWord?: boolean };
@@ -30,6 +30,10 @@ const LIST_MARKER = /^\s*(?:\d{1,3}[.)]|[a-z]\)|[-–—•·▪●○*])\s/i;
  * A line that wraps has no room for the first word of the next one.
  */
 export function independentBreaks(lines: PdfTextSpan[][]): boolean[] {
+  // The areas of slanted lines overlap, so they do not tell where each one ends.
+  if (lines[0]?.[0]?.rotation) return lines.slice(1).map(() => false);
+  // Centred lines and those on the right are cut on purpose.
+  if (["center", "right"].includes(paragraphAlignment(lines.flat()))) return lines.slice(1).map(() => true);
   const right = (line: PdfTextSpan[]) => Math.max(...line.map((part) => part.bounds.x + part.bounds.width));
   const edge = Math.max(...lines.map(right));
   const size = Math.max(...lines.flat().map((part) => part.size));
@@ -46,7 +50,7 @@ export function independentBreaks(lines: PdfTextSpan[][]): boolean[] {
 }
 
 function partRun(part: PdfTextSpan): TextRun {
-  return { text: part.text, font: part.font, font_xref: part.font_xref, size: part.size, color: part.color, flags: part.flags || 0, bounds: part.bounds, origin: part.origin, ascender: part.ascender, descender: part.descender };
+  return { text: part.text, font: part.font, font_xref: part.font_xref, size: part.size, color: part.color, flags: part.flags || 0, bounds: part.bounds, origin: part.origin, ascender: part.ascender, descender: part.descender, ...(part.script ? { script: part.script } : {}) };
 }
 
 /** Fragments of all lines, using the edited text of the lines that were edited on their own. */
@@ -96,12 +100,32 @@ function editableBounds(page: PdfPageDescriptor, parts: PdfTextSpan[], paragraph
   const right = bounds.x + bounds.width;
   const bottom = bounds.y + bounds.height;
   const rightLimit = Math.min(page.width - Math.min(24, bounds.x), ...others.filter((other) => other.y < bottom && bounds.y < other.y + other.height && other.x >= right - 1).map((other) => other.x - 4));
+  const align = paragraphAlignment(parts);
   // Lines of a paragraph would break somewhere else in a much wider box.
-  const extra = lines.length === 1 ? Infinity : paragraphAlignment(parts) === "justify" ? 0 : bounds.width * 0.02;
+  const extra = align === "center" || align === "right" ? 0 : lines.length === 1 ? Infinity : align === "justify" ? 0 : bounds.width * 0.02;
   const width = Math.max(bounds.width, Math.min(rightLimit - bounds.x, bounds.width + extra));
   const bottomLimit = Math.min(page.height - 18, ...others.filter((other) => other.x < bounds.x + width && bounds.x < other.x + other.width && other.y >= bottom - 1).map((other) => other.y - 2));
   const height = Math.max(bounds.height, Math.min(bottomLimit - bounds.y, bounds.height + 2.6 * lines[0][0].size));
   return { ...bounds, width, height };
+}
+
+/**
+ * Centred text grows to both sides, and text aligned to the right grows to the left. The box keeps its place,
+ * because a box that starts somewhere else counts as moved text, and the engine makes it grow in the same way.
+ */
+function roomBeside(page: PdfPageDescriptor, parts: PdfTextSpan[], { bounds, lines }: ReturnType<typeof buildParagraph>, drawings: PdfBounds[] = []): { left: number; right: number } | undefined {
+  const align = paragraphAlignment(parts);
+  if (align !== "center" && align !== "right") return undefined;
+  const right = bounds.x + bounds.width;
+  const own = new Set(parts);
+  const beside = [...(page.text_blocks || []).filter((block) => !own.has(block)), ...(page.image_blocks || [])].map((block) => block.bounds).concat(drawings)
+    .filter((other) => other.y < bounds.y + bounds.height && bounds.y < other.y + other.height);
+  const margin = Math.min(24, bounds.x, Math.max(0, page.width - right));
+  const freeLeft = Math.max(0, bounds.x - Math.max(margin, ...beside.filter((other) => other.x + other.width <= bounds.x + 1).map((other) => other.x + other.width + 4)));
+  if (align === "right") return { left: freeLeft, right: 0 };
+  const freeRight = Math.max(0, Math.min(page.width - margin, ...beside.filter((other) => other.x >= right - 1).map((other) => other.x - 4)) - right);
+  const both = Math.min(freeLeft, freeRight, lines.length > 1 ? bounds.width * 0.01 : Infinity);
+  return { left: both, right: both };
 }
 
 export function paragraphObject(page: PdfPageDescriptor, parts: PdfTextSpan[], paragraphId: number, zIndex: number, drawings?: PdfBounds[]): PdfEditorObject {
@@ -112,14 +136,17 @@ export function paragraphObject(page: PdfPageDescriptor, parts: PdfTextSpan[], p
     payload: {
       text: paragraph.text, original_text: paragraph.text, runs: paragraph.runs, original_runs: paragraph.runs,
       original_bounds: paragraph.parts.map((part) => part.bounds), original_origin: parts.length === 1 ? first.origin : undefined, paragraph_id: paragraphId,
+      original_align: paragraphAlignment(parts), room: roomBeside(page, parts, paragraph, drawings),
     },
     style: { color: `#${first.color.toString(16).padStart(6, "0")}`, fill: "#ffffff", opacity: 1, font_size: first.size, font_name: pdfFontName(first.font, first.flags || 0), align: paragraphAlignment(parts) },
   });
 }
 
+export type TextPlacement = { lineHeight?: string; position?: "relative"; top?: number; left?: number; width?: number };
+
 /** Line spacing and vertical offset that put the edited text on its original baselines, as the export does. */
-export function linePlacement(item: PdfEditorObject, zoom: number): { lineHeight?: string; position?: "relative"; top?: number } {
-  const originals = ((item.payload.original_runs as TextRun[] | undefined) || []).filter((run) => run.origin && run.text.trim());
+export function linePlacement(item: PdfEditorObject, zoom: number): TextPlacement {
+  const originals = ((item.payload.original_runs as TextRun[] | undefined) || []).filter((run) => run.origin && run.text.trim() && !run.script);
   const originalBounds = item.payload.original_bounds as PdfBounds[] | undefined;
   if (!originals.length || !originalBounds?.length) return {};
   const baselines: Array<{ y: number; run: TextRun }> = [];
@@ -138,7 +165,9 @@ export function linePlacement(item: PdfEditorObject, zoom: number): { lineHeight
   const ascender = (run.ascender ?? 0.905) * size;
   const descender = (run.descender ?? -0.212) * size;
   const natural = (height - ascender + descender) / 2 + ascender;
-  return { lineHeight: `${height * zoom}px`, position: "relative", top: (y - unionBounds(originalBounds).y - natural) * zoom };
+  const room = item.payload.original_align === item.style.align ? item.payload.room as { left: number; right: number } | undefined : undefined;
+  const sides = room && Math.abs(item.bounds.width - unionBounds(originalBounds).width) < 1 ? { left: -room.left * zoom, width: (item.bounds.width + room.left + room.right) * zoom } : {};
+  return { lineHeight: `${height * zoom}px`, position: "relative", top: (y - unionBounds(originalBounds).y - natural) * zoom, ...sides };
 }
 
 /** Same characters with the same style, however they are split in fragments. */
@@ -155,6 +184,8 @@ function runStyles(runs: unknown) {
 export function isTextEdited(item: PdfEditorObject): boolean {
   const { text, original_text: original, runs, original_runs: originalRuns } = item.payload;
   if (text !== original) return true;
+  const { align } = item.style;
+  if (item.payload.original_align && align && align !== item.payload.original_align) return true;
   if (!originalRuns) return false;
   const originalBounds = item.payload.original_bounds as PdfBounds[] | undefined;
   if (originalBounds?.length) {
@@ -165,9 +196,40 @@ export function isTextEdited(item: PdfEditorObject): boolean {
   return !sameRuns(runs, originalRuns);
 }
 
-/** Without accents or line breaks and, unless the case matters, in lowercase: one output character per input character so offsets stay valid. */
+/** Letters whose accent is often left out when typing. In other scripts, such as Korean, the parts of a letter are not accents. */
+const ACCENTED = /[\p{Script=Latin}\p{Script=Greek}Ёё]/u;
+const MARK = /\p{M}/u;
+const foldedLetters = new Map<string, [string, string]>();
+
+/** A letter as it was written and without its accent, one character each so that positions stay valid. */
+function foldLetter(letter: string): [string, string] {
+  let folded = foldedLetters.get(letter);
+  if (!folded) {
+    folded = /\s/.test(letter) ? [" ", " "] : [letter.charAt(0), ACCENTED.test(letter) ? letter.normalize("NFD").charAt(0) : letter.charAt(0)];
+    foldedLetters.set(letter, folded);
+  }
+  return folded;
+}
+
+/** Text prepared for searching. `starts` is only needed when an accent is stored apart from its letter. */
 function fold(value: string, matchCase = false) {
-  return Array.from({ length: value.length }, (_, index) => /\s/.test(value.charAt(index)) ? " " : value.charAt(index).normalize("NFD").charAt(0)).map((letter) => matchCase ? letter : letter.toLowerCase().charAt(0)).join("");
+  const lower = (letter: string) => matchCase ? letter : letter.toLowerCase().charAt(0);
+  let exact = "";
+  let plain = "";
+  let starts: number[] | undefined;
+  const joined = MARK.test(value) ? [...value.matchAll(/(?:\P{M}|^)\p{M}*/gu)] : undefined;
+  const add = (letter: string) => { const [written, bare] = foldLetter(letter); exact += lower(written); plain += lower(bare); };
+  if (joined) {
+    starts = [];
+    for (const match of joined) {
+      const letter = match[0].normalize("NFC");
+      // Marks without a joined form, and characters of two units, keep one position for each unit.
+      const units = MARK.test(letter) || letter.length > 1 ? match[0] : letter;
+      for (let index = 0; index < units.length; index += 1) { add(units.charAt(index)); starts.push(match.index! + index); }
+    }
+    starts.push(value.length);
+  } else for (let index = 0; index < value.length; index += 1) add(value.charAt(index));
+  return { exact, plain, starts };
 }
 
 const WORD_BEFORE = /[\p{L}\p{M}\p{N}_]$/u;
@@ -260,19 +322,30 @@ export function paragraphEdits(objects: PdfEditorObject[], pageId: string, parag
   };
 }
 
-/** Where a text is found. Matches do not overlap. */
+/**
+ * Where a text is found. Matches do not overlap. Letters typed without an accent also find the accented ones,
+ * as in "ano" and "año". A letter typed with its accent only finds itself, so "año" does not change "ano".
+ */
 export function findInText(text: string, query: string, options: FindOptions = {}): Array<[number, number]> {
   const needle = fold(query, options.matchCase);
   const haystack = fold(text, options.matchCase);
   const found: Array<[number, number]> = [];
-  if (!needle.trim()) return found;
-  for (let start = haystack.indexOf(needle); start >= 0;) {
-    const end = start + needle.length;
-    const accepted = !options.wholeWord || isWholeWord(text, start, end);
+  if (!needle.plain.trim()) return found;
+  const accents = needle.exact !== needle.plain;
+  const place = (index: number) => haystack.starts ? haystack.starts[index] : index;
+  for (let index = haystack.plain.indexOf(needle.plain); index >= 0;) {
+    const last = index + needle.plain.length;
+    const [start, end] = [place(index), place(last)];
+    const accepted = (!accents || sameAccents(needle, haystack.exact, index)) && (!options.wholeWord || isWholeWord(text, start, end));
     if (accepted) found.push([start, end]);
-    start = haystack.indexOf(needle, accepted ? end : start + 1);
+    index = haystack.plain.indexOf(needle.plain, accepted ? last : index + 1);
   }
   return found;
+}
+
+function sameAccents(needle: { exact: string; plain: string }, haystack: string, start: number) {
+  for (let index = 0; index < needle.exact.length; index += 1) if (needle.exact[index] !== needle.plain[index] && haystack[start + index] !== needle.exact[index]) return false;
+  return true;
 }
 
 export function findInDocument(document: PdfEditorDocument, query: string, options: FindOptions = {}): TextMatch[] {

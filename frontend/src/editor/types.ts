@@ -62,6 +62,11 @@ export type PdfPageDescriptor = {
     flags?: number;
     /** Why the engine cannot rewrite this text yet. */
     locked_reason?: string;
+    /** Read from the lines of the paragraph. Older engines do not send these three. */
+    alignment?: "left" | "center" | "right" | "justify";
+    /** Degrees that the whole paragraph is turned, clockwise. */
+    rotation?: number;
+    script?: "super" | "sub";
   }>;
 };
 
