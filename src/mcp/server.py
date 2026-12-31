@@ -16,6 +16,7 @@ from ..core.operation_registry import OperationRegistry
 from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_edit_script import PDFEditScript, edits_schema, inspect_for_agent
 from ..processors.pdf_processor import PDFProcessor
+from ..processors.personal_data import CATEGORIES
 from ..processors.rename_by_content import DEFAULT_PATTERN, FOLDERS
 from ..processors.video_converter import AUDIO_OUTPUT_CODECS, VideoConverter
 from ..processors.video_downloader import VideoDownloader
@@ -27,7 +28,7 @@ FINAL_STATES = {"completed", "failed", "cancelled", "interrupted"}
 READ_ONLY_TOOLS = {"list_approved_folders", "list_approved_files", "list_jobs", "get_job", "wait_for_job", "inspect_pdf", "run_review_signatures"}
 
 # Lo que un trabajo cuenta de cada archivo, además de sus resultados.
-_DETAIL_KEYS = ("note", "plan", "edits", "warnings", "warning_details", "removed_signatures", "signatures", "empty_signature_fields")
+_DETAIL_KEYS = ("note", "plan", "privacy", "edits", "warnings", "warning_details", "removed_signatures", "signatures", "empty_signature_fields")
 
 MANAGEMENT_TOOLS = (
     {
@@ -168,6 +169,15 @@ def _parameter_property(operation_id: str, name: str) -> dict[str, Any]:
         return {"type": "string", "enum": ["auto", "es", "en", "fr", "de", "pt", "it", "zh", "ja", "ko", "ru"], "default": "auto", "description": "Idioma del documento. auto usa el del sistema."}
     if name == "all_pages":
         return {"type": "boolean", "default": False, "description": "true rehace la capa de texto de todas las páginas; úsalo solo si el texto reconocido antes es incorrecto o si hay imágenes con texto en páginas normales."}
+    if operation_id == "redact_personal_data" and name != "ocr_language":
+        return {
+            "confirm": {"type": "array", "items": {"type": "string"}, "description": "Los id de la propuesta (preview_only) que el usuario confirmó. Solo se oculta lo que figure aquí."},
+            "same_value": {"type": "boolean", "default": True, "description": "Oculta también los demás lugares del archivo con el mismo valor que un dato confirmado."},
+            "categories": {"type": "array", "items": {"type": "string", "enum": list(CATEGORIES)}, "description": "Sin confirm: oculta todos los hallazgos seguros de estas categorías, sin revisión. Úsalo solo si el usuario lo pidió así."},
+            "include_possible": {"type": "boolean", "default": False, "description": "Con categories: incluye también los hallazgos dudosos."},
+            "private_words": {"type": "array", "items": {"type": "string", "minLength": 2}, "description": "Nombres o palabras del usuario que también se buscan. Sin confirm se ocultan todas. Si vinieron en la propuesta, repítelas al confirmar. No se guardan en el historial."},
+            "read_images": {"type": "boolean", "default": True, "description": "Lee con OCR las páginas escaneadas y censura también la imagen."},
+        }[name]
     if name == "password":
         return {"type": "string", "minLength": 1, "description": "Contraseña que indicó el usuario. No la inventes ni la repitas en tus respuestas. No se guarda en el historial."}
     if name in {"allow_print", "allow_copy", "allow_modify"}:
@@ -222,6 +232,7 @@ def _required_parameters(operation_id: str) -> set[str]:
         "extract_images": {"group_by_file", "skip_duplicates", "min_size"},
         "pdf_to_images": {"dpi", "group_by_file"},
         "ocr_pdf": {"ocr_language", "all_pages"},
+        "redact_personal_data": set(OperationRegistry.get("redact_personal_data").parameters),
         "protect_pdf": {"allow_print", "allow_copy", "allow_modify"},
         "enhance_image": {"scale", "tile_size"},
         "audio_to_text": {"language"},

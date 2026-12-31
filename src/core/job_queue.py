@@ -21,9 +21,9 @@ from ..utils.file_manager import OutputManager
 
 JOB_STATES = ("queued", "running", "completed", "failed", "cancelled", "interrupted")
 # Estos parámetros nunca se escriben en disco: solo viven en el proceso que los recibió.
-# Los de la firma identifican a quien firma, así que tampoco deben quedar en el historial.
+# Los de la firma identifican a quien firma y las palabras privadas son datos personales, así que tampoco deben quedar en el historial.
 SECRET_PARAMETERS = frozenset({
-    "password", "certificate_password", "certificate_path", "certificate_id", "signature_reason", "signature_location", "tsa_url",
+    "password", "private_words", "certificate_password", "certificate_path", "certificate_id", "signature_reason", "signature_location", "tsa_url",
 })
 JobEventCallback = Callable[[dict[str, Any]], None]
 

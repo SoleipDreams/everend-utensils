@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import { lazy, type ComponentType } from "react";
 import type { Language } from "../i18n";
 import RenamePanel from "./rename/RenamePanel";
 import SeriesPanel from "./series/SeriesPanel";
@@ -19,4 +19,5 @@ export const reviewPanels: Record<string, ComponentType<ReviewPanelProps> | unde
   fill_series: SeriesPanel,
   rename_by_content: RenamePanel,
   sign_pdf: SignPanel,
+  redact_personal_data: lazy(() => import("./privacy/PrivacyPanel")),
 };

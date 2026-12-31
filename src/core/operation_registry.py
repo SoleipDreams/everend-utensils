@@ -97,6 +97,19 @@ class OperationRegistry:
         OperationDefinition("pdf_tables_to_excel", "Tablas a Excel", "PDF", "Pasa las tablas de cada PDF a un libro de Excel, una por hoja.", PDF, 1, None, batch_mode="each"),
         OperationDefinition("compare_pdfs", "Comparar PDFs", "PDF", "Marca las diferencias entre dos versiones de un documento. El primer archivo es la versión anterior.", PDF, 2, 2, batch_mode="compare"),
         OperationDefinition("protect_pdf", "Proteger PDF", "PDF", "Pone una contraseña de apertura y limita lo que se puede hacer con la copia.", PDF, 1, None, ("password", "allow_print", "allow_copy", "allow_modify"), batch_mode="each"),
+        OperationDefinition(
+            "redact_personal_data",
+            "Ocultar datos personales",
+            "PDF",
+            "Busca documentos de identidad, correos, teléfonos, cuentas, direcciones y las palabras que indiques, y los elimina de verdad en una copia. "
+            "Puede pasar por alto algún dato: hay que revisar la copia.",
+            PDF,
+            1,
+            None,
+            ("confirm", "same_value", "categories", "include_possible", "private_words", "read_images", "ocr_language"),
+            batch_mode="each",
+            review=True,
+        ),
         OperationDefinition("unlock_pdf", "Quitar contraseña", "PDF", "Crea una copia sin contraseña de un PDF cuya clave conoces.", PDF, 1, None, ("password",), batch_mode="each"),
         OperationDefinition(
             "review_signatures",

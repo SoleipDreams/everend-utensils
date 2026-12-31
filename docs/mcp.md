@@ -144,6 +144,19 @@ Las dos herramientas admiten `preview_only: true`, que devuelve la propuesta en 
   - `names` fija el nombre de un archivo (`{"C:/docs/scan1.pdf": "2024/Factura F001-12"}`) y `skip` deja archivos fuera.
   - Cambiar el nombre de los originales solo es posible desde la aplicación.
 
+### Ocultar datos personales
+
+`run_redact_personal_data` busca datos personales en uno o varios PDF y los elimina de una copia.
+
+1. Llama con `preview_only: true`. La respuesta trae en `plan.files` los hallazgos de cada archivo: `id`, categoría, confianza (`sure` o `possible`), páginas y el valor enmascarado. `notices` avisa de lo que no se pudo leer.
+2. Muéstralos a la persona y repite la llamada con `confirm` y los `id` que confirme. Con `same_value` (activado) se oculta ese valor en todo el archivo. Si el archivo cambió desde la propuesta, la operación falla.
+
+- `private_words` añade nombres o palabras. No se guardan en el historial. Si se usaron en la propuesta, hay que repetirlas al confirmar.
+- `categories` oculta sin revisión todo lo seguro de esas categorías; `include_possible` añade lo dudoso. Es solo para cuando la persona lo pide así.
+- La categoría `unread` son zonas que parecen texto, o imágenes, que nadie pudo leer. También se pueden confirmar para taparlas.
+- La copia se vuelve a abrir y se comprueba. Si algún dato confirmado todavía se puede extraer, no se entrega.
+- La búsqueda no es exhaustiva. Pide siempre a la persona que revise la copia.
+
 ### Contraseñas
 
 `run_protect_pdf` y `run_unlock_pdf` reciben `password`. La contraseña no se escribe en la cola ni en el historial: solo existe en la memoria del proceso que recibió la petición, así que ese mismo proceso ejecuta el trabajo. El cliente de IA sí la ve, igual que cualquier otro argumento.

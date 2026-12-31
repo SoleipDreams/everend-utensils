@@ -5,6 +5,7 @@ from typing import Any, Callable, Optional
 
 from .models import CancellationToken, ProgressCallback
 from .operation_registry import OperationRegistry
+from ..processors.pdf_privacy import plan_personal_data
 
 
 Planner = Callable[[list[Path], dict[str, Any], ProgressCallback, CancellationToken], dict[str, Any]]
@@ -18,6 +19,7 @@ def _planners() -> dict[str, Planner]:
     return {
         "fill_series": plan_series,
         "rename_by_content": plan_rename,
+        "redact_personal_data": plan_personal_data,
     }
 
 

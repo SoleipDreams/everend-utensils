@@ -81,7 +81,7 @@ def _parameters(operation_id: str, assignments: list[str], params_file: Optional
         for name in OperationRegistry.get(operation_id).parameters
         if _json_parameter_name(operation_id, name) in values
     }
-    if values.get("preview_only"):
+    if OperationRegistry.get(operation_id).review and values.get("preview_only"):
         parameters["preview_only"] = True
     if operation_id == "convert_format":
         image_format = str(parameters["format"])
@@ -179,6 +179,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             code, payload = _run(args)
             failures = [f"ERROR {item['input']}: {item['error']}" for item in payload["metadata"].get("items", []) if item["status"] == "failed"]
             text = "\n".join([*payload["output_files"], *failures])
+            if payload["metadata"].get("plan") and not args.json:
+                text = json.dumps(payload["metadata"]["plan"], ensure_ascii=False, indent=2, default=str)
             if not args.json:
                 for item in payload["metadata"].get("items", []):
                     for warning in item.get("warnings") or []:
