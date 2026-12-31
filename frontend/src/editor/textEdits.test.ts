@@ -175,3 +175,62 @@ it("compares text by its characters and style, not by its fragments", () => {
   expect(sameRuns([run], [{ ...run, text: "a" }, { ...run, text: "b" }])).toBe(true);
   expect(sameRuns([run], [{ ...run, flags: 16 }])).toBe(false);
 });
+
+describe("accents when searching", () => {
+  const found = (text: string, query: string) => findInText(text, query).map(([start, end]) => text.slice(start, end));
+
+  it("finds accented letters when they are typed without accents, and only those when typed with them", () => {
+    expect(found("año ano Año", "ano")).toEqual(["año", "ano", "Año"]);
+    expect(found("año ano Año", "año")).toEqual(["año", "Año"]);
+    expect(found("ёлка елка", "елка")).toEqual(["ёлка", "елка"]);
+  });
+
+  it("does the same when the accent is stored apart from its letter", () => {
+    expect(found("cafe\u0301 solo", "café")).toEqual(["cafe\u0301"]);
+    expect(found("cafe\u0301 solo", "cafe")).toEqual(["cafe\u0301"]);
+  });
+
+  it("does not take a letter for another in scripts whose marks are not accents", () => {
+    expect(found("각 가", "가")).toEqual(["가"]);
+    expect(found("が か", "か")).toEqual(["か"]);
+  });
+});
+
+describe("how the original paragraph is laid out", () => {
+  const laid = (alignment: string, x: number, paragraph = 1) => ({ ...span("Título", x, 40, paragraph), alignment }) as ReturnType<typeof span>;
+
+  it("starts from the alignment of the paragraph without moving its box", () => {
+    const parts = [laid("center", 135)];
+    const item = paragraphObject(page("a", parts), parts, 1, 1);
+    expect(item).toMatchObject({ style: { align: "center" }, bounds: { x: 135, width: 30 }, payload: { original_align: "center" } });
+    // The text is written with room at both sides.
+    const placement = linePlacement(item, 2)!;
+    expect(placement.left).toBeLessThan(0);
+    expect(placement.width).toBeCloseTo(60 - 2 * placement.left!);
+    expect(linePlacement({ ...item, style: { ...item.style, align: "left" } }, 2)!.left).toBeUndefined();
+  });
+
+  it("lets text on the right grow to the left up to its neighbour", () => {
+    const parts = [laid("right", 250)];
+    const item = paragraphObject(page("a", [...parts, span("Total", 200, 40, 2)]), parts, 1, 1);
+    expect(linePlacement(item, 1)).toMatchObject({ left: -21, width: 51 });
+  });
+
+  it("keeps the breaks of centred lines", () => {
+    const lines = [laid("center", 130), { ...laid("center", 120), bounds: { x: 120, y: 54, width: 50, height: 11 }, origin: [120, 64] as [number, number] }];
+    expect(buildParagraph(lines).text).toBe("Título\nTítulo");
+  });
+
+  it("keeps a superscript in its line", () => {
+    const parts = [span("m", 20, 40, 1), { ...span("2", 25, 35, 1), size: 5, script: "super" as const, origin: [25, 41] as [number, number] }];
+    expect(buildParagraph(parts)).toMatchObject({ text: "m2" });
+    expect(buildParagraph(parts).lines).toHaveLength(1);
+  });
+
+  it("counts a new alignment as a change", () => {
+    const parts = [laid("center", 135)];
+    const item = paragraphObject(page("a", parts), parts, 1, 1);
+    expect(isTextEdited(item)).toBe(false);
+    expect(isTextEdited({ ...item, style: { ...item.style, align: "left" } })).toBe(true);
+  });
+});
