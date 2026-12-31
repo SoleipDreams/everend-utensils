@@ -1415,7 +1415,7 @@ class PDFEditorProcessor:
         requested_metadata = operations.get("metadata")
         if isinstance(requested_metadata, dict):
             current_metadata = document.metadata or {}
-            if any(str(current_metadata.get(key, "")) != str(value or "") for key, value in requested_metadata.items()):
+            if any(str(current_metadata.get(key) or "") != str(value or "") for key, value in requested_metadata.items()):
                 return "edited"
         options = manifest.get("export_options") or {}
         return "edited" if options.get("flatten_forms") or options.get("flatten_annotations") else kind

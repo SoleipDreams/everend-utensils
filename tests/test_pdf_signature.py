@@ -252,6 +252,17 @@ class Signing(SignatureCase):
         with pymupdf.open(path) as document:
             return next((page.number, widget.rect * page.rotation_matrix) for page in document for widget in page.widgets() if widget.field_name == name)
 
+    def test_unchanged_metadata_keeps_the_signature(self):
+        """The interface sends the metadata back exactly as it read it, with its empty entries."""
+        signed = self._signed()
+        metadata = self.processor.inspect(signed)["metadata"]
+        self.assertIn(None, metadata.values())
+        manifest = self._manifest(signed)
+        manifest["document_operations"] = {"metadata": metadata}
+        self.assertEqual(self.processor.check_signatures(signed, manifest)["affected"], [])
+        manifest["document_operations"] = {"metadata": {**metadata, "title": "Otro"}}
+        self.assertEqual(len(self.processor.check_signatures(signed, manifest)["affected"]), 1)
+
     def test_the_drawn_signature_becomes_the_stamp(self):
         image = self.root / "trazo.png"
         Image.new("RGB", (120, 40), (0, 0, 255)).save(image)
