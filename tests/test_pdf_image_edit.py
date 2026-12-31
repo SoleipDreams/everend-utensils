@@ -534,7 +534,102 @@ class ImageEditTests(unittest.TestCase):
         self.assertEqual([[round(value) for value in info["bbox"]] for info in document[0].get_image_info()], [[100, 200, 220, 260], [50, -10, 110, 110]])
         self.assertEqual(len(self.stored(document)), 1)
 
+    def new_image(self, path: Path, rect, rotation: float = 0, opacity: float = 1, **payload) -> dict:
+        """A new image as the interface sends it."""
+        return {"id": "new", "page_id": "source-0", "type": "image", "bounds": _bounds(rect), "rotation": rotation, "z_index": 2,
+                "style": {"opacity": opacity}, "payload": {"path": str(path), "fit": "fit", "keep_proportion": True, **payload}}
+
+    def test_new_images_are_flipped_and_cropped_like_the_ones_of_the_page(self):
+        path = self.root / "new.png"
+        path.write_bytes(_encoded(_picture()))
+        box = (50, 140, 170, 200)
+        for page_rotation in (0, 90):
+            self.document = pymupdf.open()
+            self.source = self.root / f"both-{page_rotation}.pdf"
+            page = self.page("q 120 0 0 60 50 200 cm /A Do Q", {"A": self.image(Image.new("RGB", (120, 60), "lime"))})
+            page.set_rotation(page_rotation)
+            block, = self.save()["pages"][0]["image_blocks"]
+            for rotation in (0, 90, 180, 270, 30):
+                for flips in ({}, {"flip_x": True}, {"flip_y": True}, {"flip_x": True, "flip_y": True}):
+                    for fit in ("fit", "fill"):
+                        with self.subTest(page=page_rotation, rotation=rotation, fit=fit, **flips):
+                            changes = {**flips, "fit": fit, "crop": {"left": 0.25, "top": 0.5, "right": 0, "bottom": 0.1}}
+                            replaced = self.render(self.export(self.change(block, action="replace", path=str(path), rotation=rotation, **changes)))
+                            added = self.render(self.export(self.change(block, action="delete"), self.new_image(path, box, rotation, **changes)))
+                            self.assert_same(replaced, added)
+
+    def test_a_cropped_flipped_and_turned_new_image_shows_the_right_pixels(self):
+        self.page("")
+        self.save()
+        path = self.root / "new.png"
+        path.write_bytes(_encoded(_picture()))
+        # Flipped, the red corner is at the top right. A quarter turn takes it to the bottom right.
+        whole = self.render(self.export(self.new_image(path, (50, 140, 170, 200), 90, flip_x=True)))
+        self.assertEqual([whole.getpixel(point) for point in ((90, 120), (130, 120), (90, 220), (130, 220))], [YELLOW, BLUE, BLUE, RED])
+        document = self.export(self.new_image(path, (50, 140, 170, 200), 90, flip_x=True, crop={"left": 0, "top": 0.5, "right": 0, "bottom": 0}))
+        half = self.render(document)
+        self.assertEqual((half.getpixel((90, 120)), half.getpixel((130, 120))), (WHITE, WHITE))
+        self.assertEqual((half.getpixel((90, 220)), half.getpixel((130, 220))), (BLUE, RED))
+
+    def test_cropping_a_new_image_removes_the_hidden_part_from_the_file(self):
+        self.page("")
+        self.save()
+        for name, picture in (("plain", _picture()), ("clear", _picture().convert("RGBA"))):
+            if name == "clear":
+                picture.putalpha(Image.linear_gradient("L").resize(picture.size))
+            path = self.root / f"{name}.png"
+            path.write_bytes(_encoded(picture))
+            for optimize in (True, False):
+                for changes in ({"crop": {"left": 0.5}}, {"crop": {"left": 0.5}, "fit": "fill"}):
+                    with self.subTest(name, optimize=optimize, **changes):
+                        document = self.export(self.new_image(path, (50, 140, 170, 200), **changes), optimize=optimize)
+                        self.assertEqual({document.xref_get_key(xref, "Width")[1] for xref in self.stored(document)}, {"60"})
+                        self.assertEqual(len(self.stored(document)), 1 if name == "plain" else 2)
+                        self.assertNotIn(RED, self.colors(document))
+            both = self.export(self.new_image(path, (50, 140, 170, 200), crop={"left": 0.5}), {**self.new_image(path, (50, 240, 170, 300)), "id": "whole"})
+            self.assertEqual({both.xref_get_key(xref, "Width")[1] for xref in self.stored(both)}, {"60", "120"}, "the other use of the file stays complete")
+            self.assertIn(RED, self.colors(both))
+
     # -------- agents
+
+    def test_the_editor_crops_the_side_that_the_handle_was_on(self):
+        """The same cases as frontend/src/editor/imageEdits.test.ts: each one cuts the left half of the box before turning it."""
+        path = self.root / "plain.png"
+        path.write_bytes(_encoded(Image.new("RGB", (120, 60), "blue")))
+        box, center = (50, 140, 170, 200), (110, 170)
+        cases = ((0, 0, False, "left"), (0, 0, True, "left"), (90, 0, False, "top"), (180, 0, False, "right"), (270, 0, True, "bottom"), (30, 0, False, "left"),
+                 (0, 90, False, "left"), (90, 90, False, "top"), (90, 90, True, "top"), (180, 270, True, "right"))
+        for rotation, page_rotation, flip_x, side in cases:
+            self.document = pymupdf.open()
+            self.source = self.root / f"handle-{rotation}-{page_rotation}-{flip_x}.pdf"
+            self.page("q 120 0 0 60 50 200 cm /A Do Q", {"A": self.image(Image.new("RGB", (120, 60), "lime"))}).set_rotation(page_rotation)
+            block, = self.save()["pages"][0]["image_blocks"]
+            payload = {"fit": "stretch", "keep_proportion": False, "flip_x": flip_x, "crop": {"left": 0, "top": 0, "right": 0, "bottom": 0, side: 0.5}}
+            changes = {"new": (self.change(block, action="delete"), self.new_image(path, box, rotation, **payload)),
+                       "replaced": (self.change(block, box, action="replace", path=str(path), rotation=rotation, **payload),)}
+            for name, objects in changes.items():
+                with self.subTest(name, rotation=rotation, page_rotation=page_rotation, flip_x=flip_x):
+                    document = self.export(*objects)
+                    document[0].set_rotation(0)
+                    picture = self.render(document)
+                    angle = math.radians(rotation)
+                    cut, kept = ((center[0] + x * math.cos(angle), center[1] + x * math.sin(angle)) for x in (-30, 30))
+                    self.assertEqual((picture.getpixel(tuple(map(int, cut))), picture.getpixel(tuple(map(int, kept)))), (WHITE, BLUE))
+
+    def test_every_change_of_the_editor_at_once(self):
+        """Payload of the interface for all the appearances: cropped, flipped, turned and faded."""
+        xref = self.image(Image.new("RGB", (120, 60), "blue"))
+        for _ in range(2):
+            self.page("q 120 0 0 60 50 200 cm /A Do Q", {"A": xref})
+        block = self.save()["pages"][0]["image_blocks"][0]
+        document = self.export(self.change(block, rotation=90, flip_x=True, opacity=0.5, scope="all", crop={"left": 0.5, "top": 0, "right": 0, "bottom": 0}))
+        for page in range(2):
+            picture = self.render(document, page)
+            # The left of the original goes to the right with the flip, and down with the turn.
+            self.assertEqual(picture.getpixel((110, 195)), WHITE)
+            red, green, blue = picture.getpixel((110, 145))
+            self.assertTrue(abs(red - 128) < 4 and abs(green - 128) < 4 and blue > 250, (red, green, blue))
+        self.assertEqual({image[2] for page in document for image in page.get_images()}, {60})
 
     def test_an_image_is_not_moved_when_the_page_code_is_ambiguous(self):
         image = self.image()

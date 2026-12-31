@@ -1,3 +1,5 @@
+mod pasted_images;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -865,6 +867,8 @@ fn main() {
             cancel_operation,
             authorize_pdf_path,
             read_pdf_bytes,
+            pasted_images::store_pasted_image,
+            pasted_images::clean_pasted_images,
             open_path,
             open_file,
             open_external,

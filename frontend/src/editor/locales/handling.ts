@@ -9,9 +9,7 @@ const en = {
   linkSize: "Link width and height", restoreProportions: "Restore proportions",
   copyImageBlocked: "An original image of the PDF cannot be copied yet, because the editor can only move, replace or delete it. To repeat it, insert it from a file.",
   copyAnnotationBlocked: "The original annotations of the PDF cannot be copied. Create a new one with the Annotate tools.",
-  dropImage: "Images cannot be placed by dropping them yet. Use Image to insert one, or select an image of the PDF and choose Replace image.",
   dropPdf: "A PDF cannot be dropped on the page. Use Import PDFs in the Pages panel to add its pages.",
-  dropOther: "{name} was not added: the editor only accepts images ({formats}) and PDF files, from their buttons.",
   imageUnreadable: "{name} could not be used as an image: {reason}",
 };
 
@@ -25,9 +23,7 @@ const es: HandlingLabels = {
   linkSize: "Vincular ancho y alto", restoreProportions: "Restaurar proporciones",
   copyImageBlocked: "Todavía no se puede copiar una imagen original del PDF: el editor solo puede moverla, reemplazarla o eliminarla. Para repetirla, insértala desde un archivo.",
   copyAnnotationBlocked: "Las anotaciones originales del PDF no se pueden copiar. Crea una nueva con las herramientas de Anotar.",
-  dropImage: "Todavía no se pueden colocar imágenes soltándolas. Usa Imagen para insertar una, o selecciona una imagen del PDF y elige Reemplazar imagen.",
   dropPdf: "No se puede soltar un PDF sobre la página. Usa Importar PDF en el panel Páginas para añadir sus páginas.",
-  dropOther: "No se añadió {name}: el editor solo acepta imágenes ({formats}) y archivos PDF, desde sus botones.",
   imageUnreadable: "No se pudo usar {name} como imagen: {reason}",
 };
 
@@ -39,9 +35,7 @@ const fr: HandlingLabels = {
   linkSize: "Lier largeur et hauteur", restoreProportions: "Rétablir les proportions",
   copyImageBlocked: "Une image d'origine du PDF ne peut pas encore être copiée : l'éditeur peut seulement la déplacer, la remplacer ou la supprimer. Pour la répéter, insérez-la depuis un fichier.",
   copyAnnotationBlocked: "Les annotations d'origine du PDF ne peuvent pas être copiées. Créez-en une avec les outils d'annotation.",
-  dropImage: "Il n'est pas encore possible de déposer une image sur la page. Utilisez Image pour en insérer une, ou sélectionnez une image du PDF et choisissez de la remplacer.",
   dropPdf: "Un PDF ne peut pas être déposé sur la page. Importez-le depuis le panneau Pages pour ajouter ses pages.",
-  dropOther: "{name} n'a pas été ajouté : l'éditeur accepte seulement les images ({formats}) et les fichiers PDF, depuis leurs boutons.",
   imageUnreadable: "Impossible d'utiliser {name} comme image : {reason}",
 };
 
@@ -53,9 +47,7 @@ const de: HandlingLabels = {
   linkSize: "Breite und Höhe koppeln", restoreProportions: "Proportionen wiederherstellen",
   copyImageBlocked: "Ein Originalbild des PDFs kann noch nicht kopiert werden: Der Editor kann es nur verschieben, ersetzen oder löschen. Füge es aus einer Datei ein, um es zu wiederholen.",
   copyAnnotationBlocked: "Die ursprünglichen Anmerkungen des PDFs können nicht kopiert werden. Erstelle eine neue mit den Werkzeugen zum Kommentieren.",
-  dropImage: "Bilder können noch nicht durch Ablegen platziert werden. Füge eines mit Bild ein oder wähle ein Bild im PDF aus und ersetze es.",
   dropPdf: "Ein PDF kann nicht auf der Seite abgelegt werden. Importiere es im Bereich Seiten, um seine Seiten hinzuzufügen.",
-  dropOther: "{name} wurde nicht hinzugefügt: Der Editor nimmt nur Bilder ({formats}) und PDF-Dateien über ihre Schaltflächen an.",
   imageUnreadable: "{name} konnte nicht als Bild verwendet werden: {reason}",
 };
 
@@ -67,9 +59,7 @@ const pt: HandlingLabels = {
   linkSize: "Vincular largura e altura", restoreProportions: "Restaurar proporções",
   copyImageBlocked: "Ainda não é possível copiar uma imagem original do PDF: o editor só pode movê-la, substituí-la ou eliminá-la. Para repeti-la, insira-a a partir de um arquivo.",
   copyAnnotationBlocked: "As anotações originais do PDF não podem ser copiadas. Crie uma nova com as ferramentas de anotação.",
-  dropImage: "Ainda não é possível soltar imagens na página. Use Imagem para inserir uma, ou selecione uma imagem do PDF e substitua-a.",
   dropPdf: "Não é possível soltar um PDF na página. Importe-o no painel Páginas para adicionar suas páginas.",
-  dropOther: "{name} não foi adicionado: o editor só aceita imagens ({formats}) e arquivos PDF, pelos respectivos botões.",
   imageUnreadable: "Não foi possível usar {name} como imagem: {reason}",
 };
 
@@ -81,9 +71,7 @@ const it: HandlingLabels = {
   linkSize: "Collega larghezza e altezza", restoreProportions: "Ripristina proporzioni",
   copyImageBlocked: "Non è ancora possibile copiare un'immagine originale del PDF: l'editor può solo spostarla, sostituirla o eliminarla. Per ripeterla, inseriscila da un file.",
   copyAnnotationBlocked: "Le annotazioni originali del PDF non si possono copiare. Creane una nuova con gli strumenti di annotazione.",
-  dropImage: "Non è ancora possibile rilasciare immagini sulla pagina. Usa Immagine per inserirne una, oppure seleziona un'immagine del PDF e sostituiscila.",
   dropPdf: "Non è possibile rilasciare un PDF sulla pagina. Importalo dal pannello Pagine per aggiungere le sue pagine.",
-  dropOther: "{name} non è stato aggiunto: l'editor accetta solo immagini ({formats}) e file PDF, dai rispettivi pulsanti.",
   imageUnreadable: "Impossibile usare {name} come immagine: {reason}",
 };
 
@@ -95,9 +83,7 @@ const zh: HandlingLabels = {
   linkSize: "关联宽度和高度", restoreProportions: "恢复比例",
   copyImageBlocked: "暂时无法复制 PDF 中的原始图片：编辑器只能移动、替换或删除它。如需重复使用，请从文件插入。",
   copyAnnotationBlocked: "无法复制 PDF 中的原始注释。请使用注释工具新建一个。",
-  dropImage: "暂时无法通过拖放来放置图片。请使用“图片”工具插入，或选择 PDF 中的图片进行替换。",
   dropPdf: "无法将 PDF 拖放到页面上。请在页面面板中导入 PDF 以添加其页面。",
-  dropOther: "未添加 {name}：编辑器只能通过相应按钮接受图片（{formats}）和 PDF 文件。",
   imageUnreadable: "无法将 {name} 用作图片：{reason}",
 };
 
@@ -109,9 +95,7 @@ const ja: HandlingLabels = {
   linkSize: "幅と高さを連動", restoreProportions: "縦横比を元に戻す",
   copyImageBlocked: "PDF の元の画像はまだコピーできません。エディターでできるのは移動、置換、削除だけです。繰り返し使うにはファイルから挿入してください。",
   copyAnnotationBlocked: "PDF の元の注釈はコピーできません。注釈ツールで新しく作成してください。",
-  dropImage: "画像のドロップによる配置にはまだ対応していません。画像ツールで挿入するか、PDF の画像を選択して置換してください。",
   dropPdf: "PDF をページにドロップすることはできません。ページパネルから読み込んでページを追加してください。",
-  dropOther: "{name} は追加されませんでした。エディターで使えるのは、各ボタンから選んだ画像（{formats}）と PDF ファイルだけです。",
   imageUnreadable: "{name} を画像として使用できませんでした：{reason}",
 };
 
@@ -123,9 +107,7 @@ const ko: HandlingLabels = {
   linkSize: "너비와 높이 연결", restoreProportions: "비율 복원",
   copyImageBlocked: "PDF의 원본 이미지는 아직 복사할 수 없습니다. 편집기에서는 이동, 바꾸기, 삭제만 가능합니다. 반복해서 사용하려면 파일에서 삽입하세요.",
   copyAnnotationBlocked: "PDF의 원본 주석은 복사할 수 없습니다. 주석 도구로 새로 만드세요.",
-  dropImage: "아직 이미지를 끌어다 놓아 배치할 수 없습니다. 이미지 도구로 삽입하거나 PDF의 이미지를 선택해 바꾸세요.",
   dropPdf: "PDF를 페이지에 끌어다 놓을 수 없습니다. 페이지 패널에서 가져와 페이지를 추가하세요.",
-  dropOther: "{name}을(를) 추가하지 않았습니다. 편집기는 해당 버튼으로 선택한 이미지({formats})와 PDF 파일만 받습니다.",
   imageUnreadable: "{name}을(를) 이미지로 사용할 수 없습니다: {reason}",
 };
 
@@ -137,9 +119,7 @@ const ru: HandlingLabels = {
   linkSize: "Связать ширину и высоту", restoreProportions: "Восстановить пропорции",
   copyImageBlocked: "Исходное изображение PDF пока нельзя скопировать: редактор может только переместить, заменить или удалить его. Чтобы повторить его, вставьте изображение из файла.",
   copyAnnotationBlocked: "Исходные аннотации PDF нельзя скопировать. Создайте новую с помощью инструментов аннотирования.",
-  dropImage: "Пока нельзя разместить изображение перетаскиванием. Вставьте его инструментом «Изображение» или выберите изображение в PDF и замените его.",
   dropPdf: "PDF нельзя перетащить на страницу. Импортируйте его на панели страниц, чтобы добавить его страницы.",
-  dropOther: "Файл {name} не добавлен: редактор принимает только изображения ({formats}) и файлы PDF через соответствующие кнопки.",
   imageUnreadable: "Не удалось использовать {name} как изображение: {reason}",
 };
 

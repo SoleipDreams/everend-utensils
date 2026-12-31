@@ -1,4 +1,5 @@
 import type { Corner } from "./PageSurface";
+import { fitOf, withFit } from "./imageEdits";
 import { paragraphIdOf } from "./textEdits";
 import { unionBounds, type Point } from "./geometry";
 import type { PdfAnnotation, PdfBounds, PdfEditorObject, PdfPageDescriptor } from "./types";
@@ -34,8 +35,8 @@ export function resizeBounds(bounds: PdfBounds, handle: Corner, dx: number, dy: 
 export function boundsChanges(object: PdfEditorObject, bounds: PdfBounds): Partial<PdfEditorObject> {
   const before = object.bounds.width / object.bounds.height;
   const stretched = Math.abs(bounds.width / bounds.height / before - 1) > 0.005;
-  if (!stretched || !object.payload.path || object.payload.keep_proportion === false) return { bounds };
-  return { bounds, payload: { ...object.payload, keep_proportion: false } };
+  if (!stretched || !object.payload.path || fitOf(object.payload) !== "fit") return { bounds };
+  return { bounds, payload: withFit(object.payload, "stretch") };
 }
 
 /** Same width with the height that belongs to it, or smaller if it would leave the page. */
