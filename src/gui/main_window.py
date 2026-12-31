@@ -240,7 +240,7 @@ class MainWindow(QMainWindow):
         directed_layout.addWidget(directed_hint)
         self.directed_operation_selector = OperationSelectorScroll()
         self.directed_operation_selector.setObjectName("directedOperationSelector")
-        self.directed_operation_selector.set_operations([item for item in OperationRegistry.all() if not item.agent_only])
+        self.directed_operation_selector.set_operations([item for item in OperationRegistry.all() if not item.agent_only and not item.person_only])
         directed_layout.addWidget(self.directed_operation_selector, 1)
 
         self.mode_pages.addWidget(automatic_page)

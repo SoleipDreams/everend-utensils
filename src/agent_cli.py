@@ -51,7 +51,7 @@ def _describe(definition: Any) -> dict[str, Any]:
 
 
 def _operations() -> list[Any]:
-    return [definition for definition in OperationRegistry.all() if definition.execution_mode == "batch"]
+    return OperationRegistry.for_agents()
 
 
 def _parameters(operation_id: str, assignments: list[str], params_file: Optional[str]) -> dict[str, Any]:
@@ -94,6 +94,7 @@ def _run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     from .utils.file_selection import expand_paths
 
     definition = OperationRegistry.get(args.operation)
+    OperationRegistry.require_person(args.operation, False)
     if definition.execution_mode != "batch":
         raise ValueError(f"«{args.operation}» solo está disponible en la aplicación. Para automatizar cambios usa edit_pdf.")
     parameters = _parameters(args.operation, args.set, args.params)

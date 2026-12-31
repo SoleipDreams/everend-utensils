@@ -206,6 +206,11 @@ class BridgeServer:
                 self.emit(response(identifier, type="error", ok=False, reason=str(exc)))
             return True
 
+        if command == "list_certificates":
+            # Aparte, para que un controlador de tarjeta lento no detenga las demás solicitudes.
+            threading.Thread(target=self._list_certificates, args=(identifier,), daemon=True).start()
+            return True
+
         if command == "extract_pdf_fonts":
             try:
                 with contextlib.redirect_stdout(sys.stderr):
@@ -490,10 +495,20 @@ class BridgeServer:
                 parameters,
                 job_id=identifier,
                 output_folder=output_folder,
+                from_person=True,
             )
             self._jobs.wake()
             self.emit(response(identifier, type="accepted", ok=True, job_id=job["id"], status=job["status"]))
         except Exception as exc:  # noqa: BLE001 - el error llega al flujo actual de la interfaz
+            self.emit(response(identifier, type="error", ok=False, reason=str(exc)))
+
+    def _list_certificates(self, identifier: str) -> None:
+        """Certificados de Windows para que la persona elija uno. La lista no se guarda ni se registra."""
+        try:
+            from ..processors.windows_certificates import list_certificates
+
+            self.emit(response(identifier, type="result", ok=True, certificate_list=list_certificates()))
+        except Exception as exc:  # noqa: BLE001 - protocol errors must be serializable
             self.emit(response(identifier, type="error", ok=False, reason=str(exc)))
 
     def _start_plan(self, payload: dict[str, Any], identifier: str) -> None:

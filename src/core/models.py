@@ -32,6 +32,8 @@ class OperationDefinition:
     agent_only: bool = False
     # Primero propone lo que haría (ver plans.py) y solo aplica lo que la persona confirma.
     review: bool = False
+    # Solo la hace una persona desde la aplicación: ni MCP ni la CLI la ofrecen o la ejecutan.
+    person_only: bool = False
 
     def supports(self, files: List[Path]) -> bool:
         """Indica si todos los archivos y la cantidad son compatibles."""
@@ -52,6 +54,8 @@ class OperationRequest:
     input_files: List[Path]
     parameters: Dict[str, Any] = field(default_factory=dict)
     output_folder: Optional[Path] = None
+    # Lo indica únicamente la aplicación, cuando la persona pulsa el botón.
+    from_person: bool = False
 
 
 @dataclass

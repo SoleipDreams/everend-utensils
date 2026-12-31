@@ -108,6 +108,18 @@ class OperationRegistry:
             None,
             batch_mode="each",
         ),
+        OperationDefinition(
+            "sign_pdf",
+            "Firmar PDF",
+            "PDF",
+            "Firma una copia de cada PDF con tu certificado: un archivo, uno instalado en Windows, un DNIe o un token. Conserva las firmas que ya tenga.",
+            PDF,
+            1,
+            None,
+            ("certificate_source", "certificate_path", "certificate_id", "certificate_password", "visible", "stamp_page", "stamp_corner", "stamp_label", "signature_reason", "signature_location", "tsa_url"),
+            batch_mode="each",
+            person_only=True,
+        ),
         OperationDefinition("pdf_to_images", "PDF a imágenes", "PDF", "Renderiza cada página del PDF como imagen.", PDF, 1, None, ("dpi", "group_by_file"), batch_mode="each"),
         OperationDefinition("images_to_pdf", "Imágenes a PDF", "Imágenes", "Combina imágenes en un único PDF, en el orden indicado.", IMAGE, 1, None, batch_mode="combine"),
         OperationDefinition("resize_image", "Redimensionar imagen", "Imágenes", "Ajusta las imágenes a un tamaño máximo sin deformarlas.", IMAGE, 1, None, ("width", "height"), batch_mode="each"),
@@ -157,6 +169,17 @@ class OperationRegistry:
         return list(cls._operations)
 
     @classmethod
+    def for_agents(cls) -> List[OperationDefinition]:
+        """Lo que pueden usar una IA o un script."""
+        return [definition for definition in cls._operations if definition.execution_mode == "batch" and not definition.person_only]
+
+    @classmethod
+    def require_person(cls, operation_id: str, from_person: bool) -> None:
+        definition = cls.get(operation_id)
+        if definition.person_only and not from_person:
+            raise PermissionError(f"«{definition.label}» solo la puede hacer una persona, desde la aplicación Everend Utensils.")
+
+    @classmethod
     def get(cls, operation_id: str) -> OperationDefinition:
         for definition in cls._operations:
             if definition.operation_id == operation_id:
@@ -166,7 +189,7 @@ class OperationRegistry:
     @classmethod
     def compatible(cls, files: Iterable[Path]) -> List[OperationDefinition]:
         file_list = list(files)
-        return [definition for definition in cls._operations if not definition.agent_only and definition.supports(file_list)]
+        return [definition for definition in cls._operations if not definition.agent_only and not definition.person_only and definition.supports(file_list)]
 
     @classmethod
     def categories(cls, files: Iterable[Path]) -> List[str]:

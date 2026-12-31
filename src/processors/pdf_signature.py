@@ -1,19 +1,20 @@
 """Digital signatures of a PDF: review them, remove the ones a change invalidates, and sign.
 
-Nothing here uses the network, except a timestamp server that the person typed, and nothing reads the
-certificates installed in the system. The review tells whether a document changed after it was signed. It does
+Nothing here uses the network, except a timestamp server that the person typed. Certificates installed in
+Windows are only read when the person chooses to sign with one (see windows_certificates.py). The review tells whether a document changed after it was signed. It does
 not check who really owns the certificate, so no result may be presented as a proof of legal validity.
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import html
 import io
 import re
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 try:
     import pymupdf as fitz
@@ -37,8 +38,19 @@ SOUND = frozenset({INTACT, EXTENDED})
 _CERTIFICATION = {1: "no_changes", 2: "fill_forms", 3: "annotate"}
 
 
+class PasswordNeededError(PermissionError):
+    """The document cannot be read without its password."""
+
+
 class SignaturesAffectedError(ValueError):
     """The export would invalidate signatures and nobody chose what to do with them."""
+
+
+class TimestampError(ValueError):
+    """The timestamp server did not give a usable answer, so nothing was signed."""
+
+    def __init__(self) -> None:
+        super().__init__("El servidor de sello de tiempo no dio una respuesta válida, así que no se guardó la firma. Vuelve a intentarlo, revisa la dirección o firma sin sello de tiempo.")
 
 
 def _require_pyhanko() -> None:
@@ -237,7 +249,7 @@ def inspect_signatures(path: Path, password: str = "") -> list[dict[str, Any]]:
     """Who signed, when, and whether the document changed since. It never asserts legal validity."""
     with fitz.open(str(path)) as document:
         if document.needs_pass and not document.authenticate(password):
-            raise PermissionError("El PDF esta protegido. Introduce una contrasena valida.")
+            raise PasswordNeededError("El PDF esta protegido. Introduce una contrasena valida.")
         if not document.is_pdf:
             return []
         fields = [field for field in _signature_fields(document) if field["signed"]]
@@ -304,31 +316,68 @@ def _file_signer(settings: dict[str, Any]) -> Any:
     return signer
 
 
-# Where the key comes from. Windows certificates, DNIe and tokens will add their entry here: each one only
-# has to return a pyHanko Signer.
-SIGNER_SOURCES: dict[str, Callable[[dict[str, Any]], Any]] = {"file": _file_signer}
+def _windows_signer(settings: dict[str, Any]) -> Any:
+    from . import windows_certificates
+
+    return windows_certificates.load_signer(str(settings.get("certificate_id") or ""))
 
 
-def load_signer(settings: dict[str, Any]) -> Any:
-    source = str(settings.get("source") or "file")
-    if source not in SIGNER_SOURCES:
-        raise ValueError(f"Origen de certificado no compatible: {source}")
-    signer = SIGNER_SOURCES[source](settings)
+# Where the key comes from. Each source only has to return a pyHanko Signer, with ``close`` if it holds
+# something. Identity cards and tokens are part of "windows", which lists them once their driver is installed.
+SIGNER_SOURCES: dict[str, Callable[[dict[str, Any]], Any]] = {"file": _file_signer, "windows": _windows_signer}
+
+
+def _require_in_force(signer: Any) -> None:
     certificate = signer.signing_cert
     now = datetime.datetime.now(datetime.timezone.utc)
     if now > certificate.not_valid_after:
         raise ValueError(f"El certificado de {_common_name(certificate)} caducó el {certificate.not_valid_after:%d/%m/%Y}. Usa uno vigente.")
     if now < certificate.not_valid_before:
         raise ValueError(f"El certificado de {_common_name(certificate)} no es válido hasta el {certificate.not_valid_before:%d/%m/%Y}.")
-    return signer
+
+
+@contextlib.contextmanager
+def open_signer(settings: dict[str, Any]) -> Iterator[Any]:
+    """The signer of one or several documents. The key is released at the end, also after an error."""
+    _require_pyhanko()
+    source = str(settings.get("source") or "file")
+    if source not in SIGNER_SOURCES:
+        raise ValueError(f"Origen de certificado no compatible: {source}")
+    signer = SIGNER_SOURCES[source](settings)
+    try:
+        _require_in_force(signer)
+        yield signer
+    finally:
+        getattr(signer, "close", lambda: None)()
+
+
+def _timestamp_client(url: str) -> Any:
+    import requests
+    from asn1crypto import tsp
+    from pyhanko.sign import timestamps
+
+    class Client(timestamps.HTTPTimeStamper):
+        """Talks only to the address that the person typed: it does not follow redirections."""
+
+        async def async_request_tsa_response(self, req: tsp.TimeStampReq) -> tsp.TimeStampResp:
+            answer = requests.post(self.url, req.dump(), headers=self.request_headers(), timeout=self.timeout, allow_redirects=False)
+            if answer.status_code != 200 or answer.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/timestamp-reply":
+                raise TimestampError()
+            return tsp.TimeStampResp.load(answer.content)
+
+        async def async_timestamp(self, message_digest: bytes, md_algorithm: str) -> Any:
+            try:
+                return await super().async_timestamp(message_digest, md_algorithm)
+            except Exception as exc:  # noqa: BLE001 - whatever the server answered, there is no timestamp
+                raise TimestampError() from exc
+
+    return Client(url, timeout=15)
 
 
 def _timestamper(url: str) -> Any:
     if not re.match(r"https?://[^/\s]+", url, re.IGNORECASE):
         raise ValueError("El servidor de sello de tiempo debe empezar por https:// o http://.")
-    from pyhanko.sign import timestamps
-
-    return timestamps.HTTPTimeStamper(url)
+    return _timestamp_client(url)
 
 
 def _stamp_text(size: tuple[float, float], lines: list[str], rotation: int) -> fitz.Document:
@@ -349,30 +398,60 @@ def _to_pdf_space(page: fitz.Page, rect: fitz.Rect) -> tuple[float, float, float
     return box.x0, box.y0, box.x1, box.y1
 
 
-def default_box(page: fitz.Page) -> fitz.Rect:
-    """Lower left corner of the page as it is read."""
+STAMP_CORNERS = ("bottom_left", "bottom_right", "top_left", "top_right")
+
+
+def default_box(page: fitz.Page, corner: str = "bottom_left", taken: Iterable[fitz.Rect] = ()) -> fitz.Rect:
+    """Place in a corner of the page as it is read, next to the stamps that are already there."""
+    if corner not in STAMP_CORNERS:
+        raise ValueError(f"Esquina no compatible: {corner}")
     width, height = min(STAMP_SIZE[0], page.rect.width), min(STAMP_SIZE[1], page.rect.height)
-    left, bottom = min(STAMP_MARGIN, page.rect.width - width), max(height, page.rect.height - STAMP_MARGIN)
-    return (fitz.Rect(left, bottom - height, left + width, bottom) * page.derotation_matrix).normalize()
+    left, top = min(STAMP_MARGIN, page.rect.width - width), min(STAMP_MARGIN, page.rect.height - height)
+    if corner.endswith("right"):
+        left = page.rect.width - width - left
+    if corner.startswith("bottom"):
+        top = page.rect.height - height - top
+    first = box = fitz.Rect(left, top, left + width, top + height)
+    occupied = [(rect * page.rotation_matrix).normalize() for rect in taken]
+    step = (height + 6) * (-1 if corner.startswith("bottom") else 1)
+    while any(box.intersects(rect) for rect in occupied):
+        box = box + (0, step, 0, step)
+        if box.y0 < 0 or box.y1 > page.rect.height:
+            box = first
+            break
+    return (box * page.derotation_matrix).normalize()
 
 
-def sign(input_path: Path, output_path: Path, settings: dict[str, Any], document_password: str = "", stamp: fitz.Document | None = None) -> dict[str, Any]:
+def _chosen_page(value: Any, count: int) -> int:
+    """Position of the page that the person named: the first one, the last one or its number."""
+    if value in ("first", "last"):
+        return 0 if value == "first" else count - 1
+    number = int(value)
+    if not 1 <= number <= count:
+        raise ValueError(f"El documento no tiene la página {number}: tiene {count}.")
+    return number - 1
+
+
+def sign(input_path: Path, output_path: Path, settings: dict[str, Any], document_password: str = "", stamp: fitz.Document | None = None, signer: Any = None) -> dict[str, Any]:
     """Add one signature as an incremental update, so the ones already there are not touched.
 
     ``stamp`` replaces the usual text with a drawing the person placed. It has one page, already in the
-    orientation of the box. The result is checked before it is handed over.
+    orientation of the box. ``signer`` comes from ``open_signer`` when it serves several documents. The result
+    is checked before it is handed over.
     """
-    _require_pyhanko()
+    if signer is None:
+        with open_signer(settings) as own:
+            return sign(input_path, output_path, settings, document_password, stamp, own)
+    from . import windows_certificates
     from pyhanko.pdf_utils import layout
     from pyhanko.pdf_utils.content import ImportedPdfPage
     from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
     from pyhanko.sign import fields, signers
     from pyhanko.stamp import StaticStampStyle
 
-    signer = load_signer(settings)
     warnings: list[str] = []
     usage = signer.signing_cert.key_usage_value
-    if usage is not None and not usage.native & {"digital_signature", "non_repudiation"}:
+    if (usage is not None and not usage.native & {"digital_signature", "non_repudiation"}) or windows_certificates.purpose_of(signer.signing_cert) == "authentication":
         warnings.append("key_usage")
     tsa_url = str(settings.get("tsa_url") or "").strip()
     timestamper = _timestamper(tsa_url) if tsa_url else None
@@ -397,7 +476,12 @@ def sign(input_path: Path, output_path: Path, settings: dict[str, Any], document
         field = existing.get(name)
         if field and field["signed"]:
             raise ValueError(f"El campo «{name}» ya está firmado.")
-        page_index = field["page_index"] if field else min(max(0, int(settings.get("page_index") or 0)), document.page_count - 1)
+        if field:
+            page_index = field["page_index"]
+        elif visible and settings.get("stamp_page"):
+            page_index = _chosen_page(settings["stamp_page"], document.page_count)
+        else:
+            page_index = min(max(0, int(settings.get("page_index") or 0)), document.page_count - 1)
         page = document[page_index] if page_index is not None else None
         rect = None
         if field and page is not None:
@@ -408,7 +492,8 @@ def sign(input_path: Path, output_path: Path, settings: dict[str, Any], document
             if certification:
                 raise ValueError("Este documento está certificado y no admite una firma visible nueva. Desactiva «Firma visible» o firma en un campo vacío que ya tenga.")
             box = settings.get("box")
-            rect = default_box(page)
+            stamps = {xref for item in existing.values() for xref in item["objects"]}
+            rect = default_box(page, str(settings.get("stamp_corner") or "bottom_left"), [widget.rect for widget in page.widgets() or [] if widget.xref in stamps])
             if box:
                 rect = fitz.Rect(float(box["x"]), float(box["y"]), float(box["x"]) + max(1.0, float(box["width"])), float(box["y"]) + max(1.0, float(box["height"])))
         if visible:
@@ -450,7 +535,7 @@ def sign(input_path: Path, output_path: Path, settings: dict[str, Any], document
                 fields.append_signature_field(writer, fields.SigFieldSpec(sig_field_name=name, on_page=page_index, box=position))
             with output_path.open("wb") as target:
                 signers.PdfSigner(metadata, signer=signer, timestamper=timestamper, stamp_style=style).sign_pdf(writer, output=target)
-        _verify(output_path, document_password, name, previous)
+        _verify(output_path, document_password, name, previous, bool(timestamper))
     except Exception:
         output_path.unlink(missing_ok=True)
         raise
@@ -466,10 +551,12 @@ def sign(input_path: Path, output_path: Path, settings: dict[str, Any], document
     }
 
 
-def _verify(path: Path, password: str, field_name: str, previous: list[dict[str, Any]]) -> None:
+def _verify(path: Path, password: str, field_name: str, previous: list[dict[str, Any]], timestamped: bool) -> None:
     after = {item["field_name"]: item for item in inspect_signatures(path, password)}
     if after.get(field_name, {}).get("status") != INTACT:
         raise RuntimeError("No se pudo validar la firma generada.")
+    if timestamped and not after[field_name]["timestamped"]:
+        raise TimestampError()
     damaged = worsened(previous, after.values())
     if damaged:
         raise RuntimeError(f"La firma nueva invalidaría las anteriores y no se guardó: {'; '.join(map(describe, damaged))}.")

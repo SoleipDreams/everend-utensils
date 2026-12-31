@@ -21,7 +21,10 @@ from ..utils.file_manager import OutputManager
 
 JOB_STATES = ("queued", "running", "completed", "failed", "cancelled", "interrupted")
 # Estos parámetros nunca se escriben en disco: solo viven en el proceso que los recibió.
-SECRET_PARAMETERS = frozenset({"password"})
+# Los de la firma identifican a quien firma, así que tampoco deben quedar en el historial.
+SECRET_PARAMETERS = frozenset({
+    "password", "certificate_password", "certificate_path", "certificate_id", "signature_reason", "signature_location", "tsa_url",
+})
 JobEventCallback = Callable[[dict[str, Any]], None]
 
 
@@ -383,6 +386,7 @@ class JobManager:
         self.store = store or JobStore()
         self._event_callback = event_callback
         self._secrets: dict[str, dict[str, Any]] = {}
+        self._from_person: set[str] = set()
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._worker = threading.Thread(target=self._run, name="everend-job-queue", daemon=True)
@@ -397,16 +401,21 @@ class JobManager:
         approval_required: bool = False,
         output_folder: Optional[str | Path] = None,
         create_subfolders: Optional[bool] = None,
+        from_person: bool = False,
     ) -> dict[str, Any]:
+        """``from_person`` solo lo indica la aplicación. No se guarda, así que otro proceso no puede heredarlo."""
         from .operation_registry import OperationRegistry
 
         definition = OperationRegistry.get(operation_id)
+        OperationRegistry.require_person(operation_id, from_person)
         if definition.execution_mode != "batch":
             raise ValueError("El editor PDF interactivo no se puede ejecutar desde una cola de trabajos.")
         identifier = job_id or str(uuid.uuid4())
         secrets = {key: value for key, value in parameters.items() if key in SECRET_PARAMETERS}
         if secrets:
             self._secrets[identifier] = secrets
+        if definition.person_only:
+            self._from_person.add(identifier)
         try:
             return self.store.enqueue(
                 operation_id,
@@ -416,10 +425,11 @@ class JobManager:
                 approval_required,
                 output_folder,
                 create_subfolders,
-                os.getpid() if secrets else None,
+                os.getpid() if secrets or definition.person_only else None,
             )
         except Exception:
             self._secrets.pop(identifier, None)
+            self._from_person.discard(identifier)
             raise
 
     def _emit(self, payload: dict[str, Any]) -> None:
@@ -441,6 +451,8 @@ class JobManager:
     def _process(self, job: dict[str, Any]) -> None:
         job_id = job["id"]
         parameters = {**job["parameters"], **self._secrets.pop(job_id, {})}
+        from_person = job_id in self._from_person
+        self._from_person.discard(job_id)
         token = _JobCancellationToken(self.store, job_id)
         try:
             output_folder = Path(job.get("output_folder") or Config().get_output_folder())
@@ -459,6 +471,7 @@ class JobManager:
                 [Path(path) for path in input_files],
                 parameters,
                 output_folder,
+                from_person,
             )
 
             def progress(value: int) -> None:

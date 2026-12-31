@@ -14,6 +14,7 @@ from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
 from ..processors.pdf_tools import PDFTools
 from ..processors.pdf_edit_script import PDFEditScript, review_for_agent
+from ..processors import pdf_signature
 from ..processors.pdf_signature import inspect_signatures, removal_details
 from ..processors.video_downloader import VideoDownloader
 from ..processors.video_converter import AUDIO_OUTPUT_CODECS, VideoConverter
@@ -49,6 +50,7 @@ class OperationService:
     ) -> OperationResult:
         token = cancellation_token or CancellationToken()
         definition = OperationRegistry.get(request.operation_id)
+        OperationRegistry.require_person(request.operation_id, request.from_person)
         if definition.execution_mode != "batch":
             raise ValueError(f"La operación «{definition.label}» requiere una interfaz interactiva.")
         files = [Path(path) for path in request.input_files]
@@ -123,6 +125,10 @@ class OperationService:
         elif operation == "crop_image":
             output = self._output("image", files[0].stem, "recortado", files[0].suffix)
             outputs = [self.image_processor.crop_image(files[0], output, int(params["x"]), int(params["y"]), int(params["width"]), int(params["height"]))]
+        elif operation == "sign_pdf":
+            # Un solo firmante para todo el lote: Windows no tiene que abrir la clave ni pedir el PIN para cada archivo.
+            with pdf_signature.open_signer(self._signature_settings(params)) as signer:
+                outputs = self._run_each(files, operation, {**params, "signer": signer}, metadata, token, progress_callback, status_callback, item_callback)
         elif definition.batch_mode == "each":
             self._validate_parameters(operation, params)
             outputs = self._run_each(files, operation, params, metadata, token, progress_callback, status_callback, item_callback)
@@ -142,6 +148,15 @@ class OperationService:
             return inspect_signatures(source, password)
         except Exception:  # noqa: BLE001 - si no se puede abrir, la propia operación explica el motivo
             return []
+
+    @staticmethod
+    def _signature_settings(params: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "source": params.get("certificate_source"), "certificate_path": params.get("certificate_path"), "certificate_id": params.get("certificate_id"),
+            "password": params.get("certificate_password") or "", "visible": bool(params.get("visible", False)), "stamp_page": params.get("stamp_page") or "last",
+            "stamp_corner": params.get("stamp_corner"), "stamp_label": params.get("stamp_label"), "tsa_url": params.get("tsa_url"),
+            "reason": params.get("signature_reason"), "location": params.get("signature_location"),
+        }
 
     def _output(self, kind: str, stem: str, suffix: str, extension: str) -> Path:
         """Ruta libre: dos entradas con el mismo nombre nunca se pisan entre sí."""
@@ -356,6 +371,14 @@ class OperationService:
         if operation == "unlock_pdf":
             output = self._output("pdf", source.stem, "sin_clave", ".pdf")
             return [PDFTools.unlock_pdf(source, output, str(params["password"]))], {}
+        if operation == "sign_pdf":
+            output = self._output("pdf", source.stem, "firmado", ".pdf")
+            try:
+                result = pdf_signature.sign(source, output, self._signature_settings(params), signer=params["signer"])
+            except pdf_signature.PasswordNeededError as exc:
+                raise ValueError("Este PDF tiene contraseña. Ábrelo en el editor PDF para firmarlo.") from exc
+            # El nombre de quien firma no se repite aquí: este detalle queda en el historial.
+            return [output], {"signing": {"timestamped": result["timestamped"], "warnings": result["warnings"]}}
         if operation == "review_signatures":
             details = review_for_agent(source)
             return [], details if details["signatures"] else {**details, "note": "El PDF no tiene firmas digitales."}
