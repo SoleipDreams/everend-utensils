@@ -15,6 +15,7 @@ vi.mock("../bridge", () => ({
   authorizePdfPath: async (path: string) => path, readPdfBytes: async () => new Uint8Array([1]),
   requestBridge: async (command: string, payload: Record<string, unknown>) => {
     mocks.requests.push({ command, payload });
+    if (command === "list_certificates") return { ok: true, certificate_list: { available: true, reason: null, certificates: [{ id: "ab12", name: "Ana Pérez", issuer: "Entidad", valid_from: "2026-01-01T12:00:00+00:00", valid_to: "2030-01-01T12:00:00+00:00", status: "valid", purpose: "signature", key_place: "card" }] } };
     if (command === "preview_image") return { ok: true, preview: { data_uri: "data:image/png;base64,AA", width: 200, height: 100 } };
     return command === "check_pdf_signatures" ? { ok: true, signature_check: mocks.check } : { ok: true, document: mocks.inspection };
   },
@@ -104,14 +105,31 @@ describe("export dialog", () => {
 });
 
 describe("signature window", () => {
-  it("shows who signed, without claiming validity, and only the certificate source that exists", async () => {
+  it("shows who signed, without claiming validity, and both certificate sources", async () => {
     const dialog = await openWindow();
     dialog.getByText("Firmas de este documento");
     dialog.getByText("Solo dibujo, no es una firma digital");
     enable(dialog);
     dialog.getByText("Archivo de certificado (.pfx o .p12)");
-    expect(dialog.queryByText(/Windows|tarjeta|token/i)).toBeNull();
+    dialog.getByRole("radio", { name: "Certificado de Windows, DNIe o token" });
+    expect(mocks.requests.some((request) => request.command === "list_certificates")).toBe(false);
     expect(view.container.textContent).not.toMatch(/validez legal garantizada|firma válida/i);
+  });
+
+  it("signs with a certificate of Windows, chosen by its fingerprint and without a password", async () => {
+    const dialog = await openWindow();
+    enable(dialog);
+    await chooseCertificate(dialog);
+    fireEvent.click(dialog.getByRole("radio", { name: "Certificado de Windows, DNIe o token" }));
+    expect(dialog.queryByLabelText("Contraseña")).toBeNull();
+    await waitFor(() => expect((dialog.getByRole("radio", { name: /Ana Pérez/ }) as HTMLInputElement).checked).toBe(true));
+    fireEvent.click(signNow(dialog));
+    await waitFor(() => expect(mocks.startExport).toHaveBeenCalled());
+    expect(sent().signature).toMatchObject({ enabled: true, source: "windows", certificate_id: "ab12" });
+    expect(sent().signature).not.toHaveProperty("password");
+    expect(sent().signature).not.toHaveProperty("certificate_path");
+    act(() => mocks.listeners.forEach((listener) => listener({ payload: { id: "request-id", type: "error", reason: "Se canceló la petición del PIN, así que no se firmó." } })));
+    expect(view.container.textContent + document.body.textContent!).toContain("Se canceló la petición del PIN");
   });
 
   it("keeps the focus inside, and Escape discards what was typed", async () => {

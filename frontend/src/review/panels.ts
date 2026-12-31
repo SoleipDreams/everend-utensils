@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import type { Language } from "../i18n";
+import SignPanel from "../signatures/SignPanel";
 
 export type ReviewPanelProps = {
   files: string[];
@@ -11,5 +12,7 @@ export type ReviewPanelProps = {
   onReady: (ready: boolean) => void;
 };
 
-/** Tools that show a proposal in place of the usual settings. */
-export const reviewPanels: Record<string, ComponentType<ReviewPanelProps> | undefined> = {};
+/** Tools that show a proposal, or their own settings, in place of the usual ones. */
+export const reviewPanels: Record<string, ComponentType<ReviewPanelProps> | undefined> = {
+  sign_pdf: SignPanel,
+};

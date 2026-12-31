@@ -1,4 +1,5 @@
 import { documentToolCatalog } from "./batch/documentTools";
+import { localizeSigningError } from "./signatures/signingCopy";
 
 import type { Tool } from "./types";
 
@@ -223,5 +224,5 @@ export function localizeError(message: string, language: Language): string {
     [/No se pudo abrir el resultado|Could not open the result/i, "errorOpen"],
   ];
   const match = templates.find(([pattern]) => pattern.test(message));
-  return match ? getTranslation(language, match[1]) : message;
+  return match ? getTranslation(language, match[1]) : localizeSigningError(message, language);
 }

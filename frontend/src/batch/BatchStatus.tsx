@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import type { Language } from "../i18n";
 import type { BatchItem } from "../types";
 import { SignatureResult } from "../signatures/SignatureList";
+import { localizeSigningError } from "../signatures/signingCopy";
 import { batchCopy } from "./copy";
 import { baseName, repeatedFolders } from "./logic";
 
@@ -32,7 +33,7 @@ export function BatchProgress({ items, language }: { items: BatchItem[]; languag
         {items.map((item, index) => (
           <li key={`${index}-${item.input}`} ref={index === runningIndex ? runningRef : undefined} className={`batch-item-${item.status}`}>
             <StatusIcon status={item.status} />
-            <span className="batch-file-name" title={item.input}><ItemName path={item.input} folders={folders} />{item.error && <small className="batch-item-error">{item.error}</small>}</span>
+            <span className="batch-file-name" title={item.input}><ItemName path={item.input} folders={folders} />{item.error && <small className="batch-item-error">{localizeSigningError(item.error, language)}</small>}</span>
             <small>{copy[item.status]}</small>
           </li>
         ))}
@@ -50,7 +51,7 @@ export function BatchResults({ items, language, emptyText, renderOutput }: { ite
     <div className="batch-results">
       <p className="batch-results-summary" role="status">{copy.summary(completed.length, items.length)}</p>
       {failures.length > 0 && <ul className="batch-failures">
-        {failures.map((item, index) => <li key={`${index}-${item.input}`}><CircleAlert size={16} aria-hidden="true" /><span><strong title={item.input}><ItemName path={item.input} folders={folders} /></strong><small>{item.error || (item.status === "failed" ? copy.failed : copy.notProcessed)}</small></span></li>)}
+        {failures.map((item, index) => <li key={`${index}-${item.input}`}><CircleAlert size={16} aria-hidden="true" /><span><strong title={item.input}><ItemName path={item.input} folders={folders} /></strong><small>{(item.error && localizeSigningError(item.error, language)) || (item.status === "failed" ? copy.failed : copy.notProcessed)}</small></span></li>)}
       </ul>}
       {completed.map((item, index) => (
         <details key={`${index}-${item.input}`} open={completed.length <= 3}>

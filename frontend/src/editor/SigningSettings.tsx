@@ -4,11 +4,12 @@ import { requestBridge } from "../bridge";
 import type { Language } from "../i18n";
 import { signatureCopy } from "../signatures/copy";
 import { SignatureList, type PdfSignature } from "../signatures/SignatureList";
+import { signingCopy } from "../signatures/signingCopy";
 import type { EditorLabels } from "./labels";
 import type { DocumentEditManifestV1, PdfBounds, PdfEditorObject, PdfInspection, PdfPageDescriptor } from "./types";
 
-/** Where the key comes from. Each source of the engine gets its entry here once the app can use it. */
-export type CertificateSource = "file";
+/** Where the key comes from. Windows also lists the certificates of cards and tokens. */
+export type CertificateSource = "file" | "windows";
 
 /** Lives only in memory. It is never part of the document, because the document goes to drafts and to the history. */
 export type Signing = {
@@ -16,6 +17,8 @@ export type Signing = {
   /** What the person decided about the signatures that the changes invalidate. */
   choice: "" | "remove" | "resign";
   source: CertificateSource; certificatePath: string; password: string;
+  /** Fingerprint and name of the certificate chosen in Windows. */
+  certificateId: string; certificateName: string;
   /** A password was typed, used and forgotten. */
   passwordUsed: boolean;
   tsaUrl: string;
@@ -25,7 +28,7 @@ export type Signing = {
   drawingId?: string;
   area?: { pageId: string; bounds: PdfBounds };
 };
-export const NO_SIGNING: Signing = { enabled: false, choice: "", source: "file", certificatePath: "", password: "", passwordUsed: false, tsaUrl: "", field: "", stamp: "text" };
+export const NO_SIGNING: Signing = { enabled: false, choice: "", source: "file", certificatePath: "", password: "", certificateId: "", certificateName: "", passwordUsed: false, tsaUrl: "", field: "", stamp: "text" };
 
 export type SignatureCheck = { kept: PdfSignature[]; affected: PdfSignature[]; can_sign: boolean; can_add_stamp: boolean };
 
@@ -70,10 +73,12 @@ export function signingError(signing: Signing, check: SignatureCheck | null, c: 
   if (check?.affected.length && signing.choice !== (signing.enabled ? "resign" : "remove")) return copy.chooseFirst;
   if (!signing.enabled) return null;
   if (check && !check.can_sign) return copy.locked;
-  if (!signing.certificatePath) return c.certificateMissing;
+  const windows = signing.source === "windows";
+  if (windows && !signing.certificateId) return signingCopy(language).choose;
+  if (!windows && !signing.certificatePath) return c.certificateMissing;
   if (check && !check.can_add_stamp && signing.stamp !== "none" && !signing.field) return c.stampBlocked;
   if (signing.stamp === "drawing" && !signing.field && !stampId) return c.drawingMissing;
-  return signing.passwordUsed && !signing.password ? c.passwordAgain : null;
+  return !windows && signing.passwordUsed && !signing.password ? c.passwordAgain : null;
 }
 
 /** The marked place, measured like the engine does: on the page once it is cropped. */
@@ -88,7 +93,7 @@ export function stampPlace(signing: Signing, pages: PdfPageDescriptor[], activeI
 export function toSignature(signing: Signing, pages: PdfPageDescriptor[], activeIndex: number, c: EditorLabels, language: Language, stampId?: string): Record<string, unknown> | undefined {
   if (!signing.enabled) return undefined;
   return {
-    enabled: true, source: signing.source, certificate_path: signing.certificatePath, password: signing.password, tsa_url: signing.tsaUrl.trim(),
+    enabled: true, source: signing.source, ...(signing.source === "windows" ? { certificate_id: signing.certificateId } : { certificate_path: signing.certificatePath, password: signing.password }), tsa_url: signing.tsaUrl.trim(),
     visible: signing.stamp !== "none" || Boolean(signing.field), reason: c.signatureReason, stamp_label: signatureCopy(language).stampLabel,
     ...stampPlace(signing, pages, activeIndex),
     ...(signing.field ? { field_name: signing.field, box: undefined } : {}), ...(stampId ? { stamp_object_id: stampId } : {}),
@@ -115,7 +120,7 @@ type SummaryProps = { value: Signing; onChange: (changes: Partial<Signing>) => v
 export function SigningSummary({ value, onChange, onOpen, check, ready, error, labels: c, language }: SummaryProps) {
   const copy = signatureCopy(language);
   const affected = check?.affected ?? [];
-  const summary = !value.enabled ? c.signSummaryNone : !value.certificatePath ? c.certificateMissing : c.signSummary.replace("{name}", value.certificatePath.split(/[\\/]/).pop() || "");
+  const summary = !value.enabled ? c.signSummaryNone : value.source === "windows" ? (value.certificateId ? signingCopy(language).summary.replace("{name}", value.certificateName) : signingCopy(language).choose) : !value.certificatePath ? c.certificateMissing : c.signSummary.replace("{name}", value.certificatePath.split(/[\\/]/).pop() || "");
   return <section className="export-section signature-summary">
     <div className="export-section-heading"><strong>{c.digitalSign}</strong><small>{summary}</small></div>
     {!ready && <p className="export-note" role="status">{copy.checking}</p>}

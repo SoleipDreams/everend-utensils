@@ -47,6 +47,7 @@ import { documentCopy } from "./batch/documentTools";
 import { BatchProgress, BatchResults } from "./batch/BatchStatus";
 import { batchCopy } from "./batch/copy";
 import { reviewPanels } from "./review/panels";
+import { signDefaults } from "./signatures/SignPanel";
 import { acceptsExtension, applyItemEvent, batchModeOf, cleanParameters, compatible, groupByKind, mergePaths, pendingItems, toEntries, unfinished, validPageRanges } from "./batch/logic";
 import { getParameterLabel, getToolCopy, getTranslation, isLanguage, languageOptions, localizeError, type Language } from "./i18n";
 
@@ -132,6 +133,7 @@ function defaultParameters(tool: Tool, imageFormats: ImageFormat[], language: La
     case "ocr_pdf": return { ocr_language: "auto", all_pages: false };
     case "protect_pdf": return { password: "", allow_print: true, allow_copy: false, allow_modify: false };
     case "unlock_pdf": return { password: "" };
+    case "sign_pdf": return signDefaults(language);
     case "add_watermark": return { watermark_text: "" };
     case "resize_image": return { width: 800, height: 600 };
     case "enhance_image": return { scale: 4, tile_size: 256 };

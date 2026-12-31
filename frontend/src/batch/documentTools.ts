@@ -64,6 +64,18 @@ const texts: Record<string, Record<Language, [label: string, description: string
     ko: ["비밀번호 제거", "비밀번호가 없는 사본을 만듭니다. 현재 비밀번호를 알아야 합니다."],
     ru: ["Снять пароль", "Создаёт копию без пароля. Нужно знать текущий пароль."],
   },
+  sign_pdf: {
+    en: ["Sign PDF", "Sign a copy of each PDF with your certificate, identity card or token."],
+    es: ["Firmar PDF", "Firma una copia de cada PDF con tu certificado, DNIe o token."],
+    fr: ["Signer un PDF", "Signez une copie de chaque PDF avec votre certificat, carte d'identité ou jeton."],
+    de: ["PDF signieren", "Signiert eine Kopie jeder PDF mit deinem Zertifikat, Ausweis oder Token."],
+    pt: ["Assinar PDF", "Assine uma cópia de cada PDF com seu certificado, cartão de identidade ou token."],
+    it: ["Firma PDF", "Firma una copia di ogni PDF con il tuo certificato, carta d'identità o token."],
+    zh: ["签署 PDF", "使用您的证书、身份证或令牌签署每个 PDF 的副本。"],
+    ja: ["PDF に署名", "証明書、身分証カード、トークンで各 PDF のコピーに署名します。"],
+    ko: ["PDF 서명", "인증서, 신분증 카드 또는 토큰으로 각 PDF의 사본에 서명합니다."],
+    ru: ["Подписать PDF", "Подписывает копию каждого PDF вашим сертификатом, удостоверением или токеном."],
+  },
   review_signatures: {
     en: ["Review signatures", "See who signed each PDF, when, and whether the document changed afterwards."],
     es: ["Revisar firmas", "Mira quién firmó cada PDF, cuándo y si el documento cambió después."],

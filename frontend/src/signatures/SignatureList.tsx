@@ -1,5 +1,6 @@
 import type { Language } from "../i18n";
 import { signatureCopy } from "./copy";
+import { signingCopy } from "./signingCopy";
 import "./signatures.css";
 
 /** A signature as the engine describes it. Tools count pages from 1 and the editor from 0. */
@@ -15,7 +16,7 @@ export type PdfSignature = {
   page_index?: number | null;
 };
 
-export type SignatureDetails = { signatures?: PdfSignature[]; removed_signatures?: PdfSignature[]; empty_signature_fields?: Array<{ name: string; page: number | null }> };
+export type SignatureDetails = { signatures?: PdfSignature[]; removed_signatures?: PdfSignature[]; empty_signature_fields?: Array<{ name: string; page: number | null }>; signing?: { timestamped: boolean; warnings: string[] } };
 
 export function signatureDate(value: string | null | undefined, language: Language): string {
   const date = value ? new Date(value) : null;
@@ -43,6 +44,11 @@ export function SignatureList({ signatures, language, detailed = false }: { sign
 /** What a tool reports about the signatures of one file. */
 export function SignatureResult({ details, language }: { details: SignatureDetails; language: Language }) {
   const copy = signatureCopy(language);
+  if (details.signing) {
+    const { timestamped, warnings } = details.signing;
+    return <section className="document-summary signature-result" role="status"><strong>{timestamped ? signingCopy(language).timestamped : signingCopy(language).signed}</strong>
+      {warnings.includes("key_usage") && <p>{copy.keyUsage}</p>}{warnings.includes("tsa_unencrypted") && <p>{copy.tsaHttp}</p>}</section>;
+  }
   const { signatures, removed_signatures: removed, empty_signature_fields: empty } = details;
   if (!signatures && !removed?.length) return null;
   return <section className="document-summary signature-result" role="status">

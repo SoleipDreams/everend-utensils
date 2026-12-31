@@ -3,6 +3,8 @@ import { FileSignature, MousePointerClick, PenLine, TriangleAlert } from "lucide
 import type { Language } from "../i18n";
 import { signatureCopy } from "../signatures/copy";
 import { SignatureList, type PdfSignature } from "../signatures/SignatureList";
+import { signingCopy } from "../signatures/signingCopy";
+import WindowsCertificates from "../signatures/WindowsCertificates";
 import type { EditorLabels } from "./labels";
 import { AffectedChoice, signingError, type CertificateSource, type SignatureCheck, type Signing } from "./SigningSettings";
 import type { PdfInspection, PdfPageDescriptor } from "./types";
@@ -26,7 +28,7 @@ export function SignatureWindow({ value, onChange, inspection, pages, activeInde
   const locked = check?.can_sign === false;
   const markedPage = value.area ? pages.findIndex((page) => page.id === value.area!.pageId) : -1;
   const problem = value.enabled ? signingError(value, check, c, language, stampId) : null;
-  const sources: Array<{ id: CertificateSource; label: string }> = [{ id: "file", label: c.certificateFile }];
+  const sources: Array<{ id: CertificateSource; label: string }> = [{ id: "file", label: c.certificateFile }, { id: "windows", label: signingCopy(language).windowsSource }];
 
   async function chooseCertificate() {
     const selected = await open({ multiple: false, directory: false, filters: [{ name: "PKCS#12", extensions: ["p12", "pfx"] }] });
@@ -51,10 +53,10 @@ export function SignatureWindow({ value, onChange, inspection, pages, activeInde
         : <label className="export-check"><input type="checkbox" checked={value.enabled} disabled={locked && !value.enabled} onChange={(event) => onChange({ enabled: event.target.checked, choice: "", ...(event.target.checked && drawingPage !== null ? { stamp: "drawing" as const } : {}) })} /><span><strong>{c.signMine}</strong><small>{c.signMineHint}</small></span></label>}
       {value.enabled && <div className="signature-options">
         <fieldset><legend>{c.certificateSource}</legend>
-          {sources.length > 1 ? sources.map((source) => <label key={source.id} className="signature-toggle"><input type="radio" name="certificate-source" checked={value.source === source.id} onChange={() => onChange({ source: source.id })} />{source.label}</label>) : <p className="export-note">{sources[0].label}</p>}
-          <button className="secondary-button" onClick={() => void chooseCertificate()}><FileSignature size={16} />{value.certificatePath ? value.certificatePath.split(/[\\/]/).pop() : c.certificateChoose}</button>
+          {sources.map((source) => <label key={source.id} className="signature-toggle"><input type="radio" name="certificate-source" checked={value.source === source.id} onChange={() => onChange({ source: source.id, password: "" })} />{source.label}</label>)}
+          {value.source === "windows" ? <WindowsCertificates value={value.certificateId} onChange={(certificateId, certificateName) => onChange({ certificateId, certificateName })} language={language} /> : <><button className="secondary-button" onClick={() => void chooseCertificate()}><FileSignature size={16} />{value.certificatePath ? value.certificatePath.split(/[\\/]/).pop() : c.certificateChoose}</button>
           <label>{c.certificatePassword}<input type="password" value={value.password} onChange={(event) => onChange({ password: event.target.value })} autoComplete="off" /></label>
-          <p className="export-note">{copy.forgotten}</p>
+          <p className="export-note">{copy.forgotten}</p></>}
         </fieldset>
         {empty.length > 0 && <label>{copy.place}<select value={value.field} onChange={(event) => onChange({ field: event.target.value })}>
           <option value="">{copy.newPlace}</option>
