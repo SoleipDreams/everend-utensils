@@ -31,6 +31,8 @@ def _image_extensions() -> FrozenSet[str]:
 
 
 IMAGE = _image_extensions()
+# HEIC se acepta para poder explicar cómo convertirlo cuando Pillow no lo abre.
+SCAN_EXTENSIONS = frozenset({".jpg", ".jpeg", ".jfif", ".png", ".webp", ".tif", ".tiff", ".bmp", ".heic", ".heif"})
 AUDIO = frozenset({".mp3", ".wav", ".opus", ".ogg", ".m4a", ".aac", ".flac", ".wma"})
 VIDEO = frozenset({
     ".3g2", ".3gp", ".asf", ".avi", ".divx", ".dv", ".f4v", ".flv", ".h264", ".hevc",
@@ -109,6 +111,19 @@ class OperationRegistry:
             batch_mode="each",
         ),
         OperationDefinition("pdf_to_images", "PDF a imágenes", "PDF", "Renderiza cada página del PDF como imagen.", PDF, 1, None, ("dpi", "group_by_file"), batch_mode="each"),
+        OperationDefinition(
+            "scan_photos",
+            "Escanear con el celular",
+            "PDF",
+            "Convierte fotos de documentos en un PDF limpio: recorta la hoja, la endereza, quita las sombras y reconoce el texto. "
+            "Si los bordes no están claros, usa la foto completa y lo avisa.",
+            SCAN_EXTENSIONS,
+            1,
+            None,
+            ("scan_mode", "page_size", "one_per_photo", "two_sided", "recognize_text", "ocr_language", "order", "photos"),
+            batch_mode="combine",
+            review=True,
+        ),
         OperationDefinition("images_to_pdf", "Imágenes a PDF", "Imágenes", "Combina imágenes en un único PDF, en el orden indicado.", IMAGE, 1, None, batch_mode="combine"),
         OperationDefinition("resize_image", "Redimensionar imagen", "Imágenes", "Ajusta las imágenes a un tamaño máximo sin deformarlas.", IMAGE, 1, None, ("width", "height"), batch_mode="each"),
         OperationDefinition(

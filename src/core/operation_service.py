@@ -13,6 +13,7 @@ from ..processors.audio_processor import AudioProcessor
 from ..processors.image_processor import ImageProcessor
 from ..processors.pdf_processor import PDFProcessor
 from ..processors.pdf_tools import PDFTools
+from ..processors.photo_scan import scan_to_pdf
 from ..processors.pdf_edit_script import PDFEditScript, review_for_agent
 from ..processors.pdf_signature import inspect_signatures, removal_details
 from ..processors.video_downloader import VideoDownloader
@@ -120,6 +121,12 @@ class OperationService:
         elif operation == "images_to_pdf":
             output = self._output("pdf", "imagenes", "pdf", ".pdf")
             outputs = [self.pdf_processor.images_to_pdf(files, output)]
+        elif operation == "scan_photos":
+            outputs, details = scan_to_pdf(
+                files, params, lambda stem: self._output("pdf", stem, "escaneado", ".pdf"),
+                lambda value: self._report(progress_callback, 10 + int(value * 0.88)), token, lambda message: self._report_status(status_callback, message),
+            )
+            metadata.update(details)
         elif operation == "crop_image":
             output = self._output("image", files[0].stem, "recortado", files[0].suffix)
             outputs = [self.image_processor.crop_image(files[0], output, int(params["x"]), int(params["y"]), int(params["width"]), int(params["height"]))]
