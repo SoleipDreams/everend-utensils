@@ -1,4 +1,4 @@
-import type { EditorLabels } from "../labels";
+import type { BaseLabels as EditorLabels } from "../labels";
 
 export const chinese: EditorLabels = {
   title: "PDF 编辑器", back: "返回", loading: "正在准备文档...", password: "此 PDF 受保护",

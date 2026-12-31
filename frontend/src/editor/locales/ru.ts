@@ -1,4 +1,4 @@
-import type { EditorLabels } from "../labels";
+import type { BaseLabels as EditorLabels } from "../labels";
 
 export const russian: EditorLabels = {
   title: "Редактор PDF", back: "Назад", loading: "Подготовка документа...", password: "Этот PDF защищён",

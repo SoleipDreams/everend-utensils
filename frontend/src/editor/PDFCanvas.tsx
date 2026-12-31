@@ -24,9 +24,10 @@ type Props = {
   eager?: boolean;
   children?: ReactNode;
   onSize?: (width: number, height: number) => void;
+  onRendered?: () => void;
 };
 
-export const PDFCanvas = memo(function PDFCanvas({ document, pageIndex, scale, rotation = 0, className = "", hidden = "", eager = false, children, onSize }: Props) {
+export const PDFCanvas = memo(function PDFCanvas({ document, pageIndex, scale, rotation = 0, className = "", hidden = "", eager = false, children, onSize, onRendered }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [visible, setVisible] = useState(eager);
@@ -60,7 +61,7 @@ export const PDFCanvas = memo(function PDFCanvas({ document, pageIndex, scale, r
       if (!context) return;
       if (hidden) hideAnnotations(document, hidden.split(",").map((xref) => `${xref}R`));
       renderTask = page.render({ ...(hidden ? { annotationMode: ANNOTATIONS_FROM_STORAGE } : {}), canvas, canvasContext: context, viewport, transform: pixelRatio === 1 ? undefined : [pixelRatio, 0, 0, pixelRatio, 0, 0] });
-      return renderTask.promise;
+      return renderTask.promise.then(() => { if (!cancelled) onRendered?.(); });
     }).catch((error) => {
       if (error?.name !== "RenderingCancelledException") console.error(error);
     });
@@ -68,7 +69,7 @@ export const PDFCanvas = memo(function PDFCanvas({ document, pageIndex, scale, r
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [document, hidden, onSize, pageIndex, rotation, scale, visible]);
+  }, [document, hidden, onRendered, onSize, pageIndex, rotation, scale, visible]);
 
   return <div ref={hostRef} className={`pdf-canvas-host ${className}`}><canvas ref={canvasRef} />{children}</div>;
 });

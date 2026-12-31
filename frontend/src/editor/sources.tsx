@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { FileImage } from "lucide-react";
 import { authorizePdfPath, readPdfBytes, requestBridge } from "../bridge";
+import { releaseDrawings } from "./drawings";
 import { PDFCanvas } from "./PDFCanvas";
 import type { PdfBounds, PdfPageDescriptor } from "./types";
 
@@ -9,7 +10,7 @@ const importedDocuments = new Map<string, Promise<PDFDocumentProxy>>();
 type ImagePreview = { data_uri: string; width: number; height: number };
 const imagePreviews = new Map<string, Promise<ImagePreview>>();
 
-function loadImportedPdf(path: string) {
+export function loadImportedPdf(path: string) {
   let pending = importedDocuments.get(path);
   if (!pending) {
     pending = (async () => {
@@ -48,6 +49,7 @@ export function releaseSources() {
   importedDocuments.forEach((pending) => { void pending.then((document) => document.loadingTask.destroy()).catch(() => {}); });
   importedDocuments.clear();
   imagePreviews.clear();
+  releaseDrawings();
 }
 
 /** The open document is reused; pages imported from other PDFs load theirs once per path. */
@@ -75,9 +77,9 @@ export function AssetImage({ path, contain = true }: { path: string; contain?: b
   return source ? <img className="asset-image" src={source} alt="" draggable={false} style={{ objectFit: contain ? "contain" : "fill" }} /> : <span className="asset-image-pending"><FileImage size={26} /></span>;
 }
 
-export function PageView({ page, mainPath, mainDocument, scale, rotation = 0, hidden, eager }: { page: PdfPageDescriptor; mainPath: string; mainDocument: PDFDocumentProxy; scale: number; rotation?: number; hidden?: string; eager?: boolean }) {
+export function PageView({ page, mainPath, mainDocument, scale, rotation = 0, hidden, eager, onRendered }: { onRendered?: () => void; page: PdfPageDescriptor; mainPath: string; mainDocument: PDFDocumentProxy; scale: number; rotation?: number; hidden?: string; eager?: boolean }) {
   const document = usePageDocument(page, mainPath, mainDocument);
-  if (page.kind === "source" && document) return <PDFCanvas document={document} pageIndex={page.source_index || 0} scale={scale} rotation={rotation} hidden={hidden} eager={eager} />;
+  if (page.kind === "source" && document) return <PDFCanvas document={document} pageIndex={page.source_index || 0} scale={scale} rotation={rotation} hidden={hidden} eager={eager} onRendered={onRendered} />;
   const turned = rotation % 180 !== 0;
   return <div className="synthetic-page" style={{ width: (turned ? page.height : page.width) * scale, height: (turned ? page.width : page.height) * scale }}>
     {page.kind === "image" && page.asset_path && <div style={{ position: "absolute", left: "50%", top: "50%", width: page.width * scale, height: page.height * scale, transform: `translate(-50%, -50%) rotate(${rotation}deg)` }}><AssetImage path={page.asset_path} /></div>}

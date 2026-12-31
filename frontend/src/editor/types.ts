@@ -145,4 +145,6 @@ export type EditorHistory = {
   future: PdfEditorDocument[];
   /** Key of the last mutation; consecutive changes with the same key undo together. */
   lastKey?: string;
+  /** What could be redone before the last mutation, in case it is taken back. */
+  replacedFuture?: PdfEditorDocument[];
 };

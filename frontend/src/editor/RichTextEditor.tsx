@@ -1,10 +1,32 @@
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useRef, type CSSProperties, type KeyboardEvent } from "react";
 import type { PdfEditorObject } from "./types";
 import { requestBridge } from "../bridge";
 
 type TextRun = { text: string; font?: string; font_xref?: number | null; size?: number; color?: number; flags?: number };
 export type FontSource = { path: string; pageIndex: number; password: string; cacheKey: string };
 const loadedFonts = new Set<string>();
+/** How the user leaves a paragraph from the keyboard. */
+export type EditingExit = "cancel" | "accept" | "next" | "previous";
+
+type FontListener = (fonts: string[]) => void;
+const fontListeners = new Set<FontListener>();
+const reportedFonts = new Set<string>();
+/** The browser draws these with an equivalent font, so the preview does not change without the original. */
+const EQUIVALENT_FONTS = /helvetica|arial|times|courier|calibri/i;
+
+/** Tells which fonts could not be loaded, once per font while the editor is open. */
+export function watchFontFailures(listener: FontListener) {
+  fontListeners.add(listener);
+  return () => { fontListeners.delete(listener); reportedFonts.clear(); };
+}
+
+function reportFonts(source: FontSource, failed: Array<{ xref: number; name: string }>) {
+  const fresh = failed.filter(({ xref }) => !reportedFonts.has(embeddedFamily(source, xref)));
+  if (!fresh.length || !fontListeners.size) return;
+  fresh.forEach(({ xref }) => reportedFonts.add(embeddedFamily(source, xref)));
+  const names = [...new Set(fresh.map(({ name }) => name))];
+  fontListeners.forEach((listener) => listener(names));
+}
 
 function embeddedFamily(source: FontSource, xref: number) {
   let hash = 2166136261;
@@ -29,9 +51,12 @@ function useEmbeddedFonts(runs: TextRun[], fontSource?: FontSource) {
     if (!fontSource || typeof FontFace === "undefined" || !document.fonts) return;
     const xrefs = xrefKey.split(",").filter(Boolean).map(Number).filter((xref) => !loadedFonts.has(embeddedFamily(fontSource, xref)));
     if (!xrefs.length) return;
+    const named = (list: number[]) => list.map((xref) => ({ xref, name: (runs.find((run) => run.font_xref === xref)?.font || "?").replace(/^[A-Z]{6}\+/, "") }));
     void requestBridge("extract_pdf_fonts", { input_file: fontSource.path, page_index: fontSource.pageIndex, password: fontSource.password, xrefs })
       .then(async (response) => {
-        if (!response.ok || !Array.isArray(response.fonts)) return;
+        if (!response.ok || !Array.isArray(response.fonts)) throw new Error(String(response.reason || "extract_pdf_fonts"));
+        const received = new Set((response.fonts as Array<{ xref: number }>).map((item) => item.xref));
+        const failed = named(xrefs.filter((xref) => !received.has(xref))).filter(({ name }) => !EQUIVALENT_FONTS.test(name));
         for (const item of response.fonts as Array<{ xref: number; data: string }>) {
           const family = embeddedFamily(fontSource, item.xref);
           if (loadedFonts.has(family) || typeof item.data !== "string") continue;
@@ -44,9 +69,11 @@ function useEmbeddedFonts(runs: TextRun[], fontSource?: FontSource) {
             await face.load();
             document.fonts.add(face);
             loadedFonts.add(family);
-          } catch { /* Unsupported embedded fonts retain the local preview fallback. */ }
+          } catch { failed.push(...named([item.xref])); }
         }
-      }).catch(() => { /* Export still validates the original fonts independently. */ });
+        reportFonts(fontSource, failed);
+      // The preview keeps a similar font. Export still validates the original fonts independently.
+      }).catch(() => reportFonts(fontSource, named(xrefs)));
   }, [fontSource?.path, fontSource?.pageIndex, fontSource?.password, fontSource?.cacheKey, xrefKey]);
 }
 
@@ -56,10 +83,10 @@ export function RichTextPreview({ runs, zoom, align, fontSource, placement }: { 
 }
 
 /** Keep the browser's editable DOM stable while typing, so the caret and native undo survive. */
-export function RichTextEditor({ object, zoom, label, onChange, onBlur, initialPoint, fontSource, placement }: {
-  placement?: CSSProperties;
+export function RichTextEditor({ object, zoom, label, onChange, onBlur, onExit, initialPoint, fontSource, placement, background }: {
+  placement?: CSSProperties; background?: string;
   object: PdfEditorObject; zoom: number; label: string; initialPoint?: { x: number; y: number } | null; fontSource?: FontSource;
-  onChange: (text: string, runs: TextRun[]) => void; onBlur: () => void;
+  onChange: (text: string, runs: TextRun[]) => void; onBlur: () => void; onExit?: (exit: EditingExit) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const savedRuns = object.payload.runs as TextRun[] | undefined;
@@ -84,6 +111,11 @@ export function RichTextEditor({ object, zoom, label, onChange, onBlur, initialP
         selection?.removeAllRanges();
         selection?.addRange(caret);
       }
+    } else if (!initialPoint) {
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.collapse(editor.firstChild?.firstChild || editor, 0);
+      editor.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
   }, []); // A new editing session mounts a new component.
 
@@ -127,10 +159,34 @@ export function RichTextEditor({ object, zoom, label, onChange, onBlur, initialP
       node.childNodes.forEach((child) => visit(child, style));
     };
     if (ref.current) visit(ref.current, fallback);
+    // The last break only gives height to an empty line, and the text has no such break.
+    let last: Node | null | undefined = ref.current;
+    while (last?.lastChild) last = last.lastChild;
+    if (last?.nodeName === "BR") runs.pop();
     onChange(runs.map((run) => run.text).join(""), runs);
   }
 
-  return <div ref={ref} className="inline-rich-editor" style={{ textAlign: object.style.align || "left", fontSize: `${(initialRuns.current[0]?.size || 11) * zoom}px`, ...placement }} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label={label}
-    onPointerDown={(event) => event.stopPropagation()} onInput={collect} onBlur={onBlur}
+  function handleKey(event: KeyboardEvent<HTMLDivElement>) {
+    // While composing, for example in Japanese, these keys belong to the input method.
+    if (event.nativeEvent.isComposing) return;
+    const exit: EditingExit | null = event.key === "Escape" ? "cancel"
+      : event.key === "Enter" && (event.ctrlKey || event.metaKey) ? "accept"
+        : event.key === "Tab" && !event.ctrlKey && !event.altKey ? (event.shiftKey ? "previous" : "next") : null;
+    if (!exit) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onExit?.(exit);
+  }
+
+  /** Windows adds the space after the word, and typing over it would join two words. */
+  function trimWord() {
+    const selection = window.getSelection();
+    if (selection && /\S\s+$/.test(selection.toString())) selection.modify?.("extend", "backward", "character");
+  }
+
+  return <div ref={ref} className="inline-rich-editor" style={{ background, textAlign: object.style.align || "left", fontSize: `${(initialRuns.current[0]?.size || 11) * zoom}px`, ...placement }} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label={label}
+    onPointerDown={(event) => event.stopPropagation()} onInput={collect} onKeyDown={handleKey} onDoubleClick={trimWord}
+    // Changing to another window is not a click outside: the browser gives the focus back.
+    onBlur={() => { if (document.hasFocus() || document.activeElement !== ref.current) onBlur(); }}
     onPaste={(event) => { event.preventDefault(); document.execCommand("insertText", false, event.clipboardData.getData("text/plain")); }} />;
 }

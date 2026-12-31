@@ -91,7 +91,7 @@ describe("PDF editor tools", () => {
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Ir a la página" }).value).toBe("2");
     fireEvent.change(screen.getByRole("textbox", { name: "Reemplazar con" }), { target: { value: "Recibo" } });
     fireEvent.click(screen.getByRole("button", { name: "Reemplazar todo" }));
-    expect(screen.getByText("Sin resultados")).toBeTruthy();
+    expect(await screen.findByText("Sin resultados")).toBeTruthy();
     const { objects } = await exportedManifest();
     expect(objects.map((item) => item.payload.text)).toEqual(["Recibo 0", "Recibo 1"]);
   });

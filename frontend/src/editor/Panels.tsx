@@ -1,13 +1,14 @@
-import { useState, type ReactNode } from "react";
-import { Crop, ImageOff, ImagePlus, RotateCcw, Trash2 } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+import { Crop, ImageOff, ImagePlus, Link2, Link2Off, Ratio, RotateCcw, Trash2 } from "lucide-react";
 import { annotationTypeLabel, objectTypeLabel, type EditorLabels } from "./labels";
+import { boundsChanges } from "./gestures";
 import type { TextRun } from "./textEdits";
 import type { PdfAnnotation, PdfBounds, PdfDocumentOperations, PdfEditorObject, PdfInspection, PdfPageDescriptor } from "./types";
 
 /** Typing "1" on the way to "120" must not be rewritten, so the text stays local until it is a number. */
-function NumberInput({ value, onChange, min }: { value: number; onChange: (value: number) => void; min?: number }) {
+function NumberInput({ value, onChange, onFocus, min }: { onFocus?: () => void; value: number; onChange: (value: number) => void; min?: number }) {
   const [draft, setDraft] = useState<string | null>(null);
-  return <input type="number" min={min} value={draft ?? String(Math.round(value * 100) / 100)} onBlur={() => setDraft(null)} onChange={(event) => {
+  return <input type="number" min={min} onFocus={onFocus} value={draft ?? String(Math.round(value * 100) / 100)} onBlur={() => setDraft(null)} onChange={(event) => {
     setDraft(event.target.value);
     const next = Number(event.target.value);
     if (event.target.value.trim() && Number.isFinite(next) && (min === undefined || next >= min)) onChange(next);
@@ -17,10 +18,19 @@ function NumberInput({ value, onChange, min }: { value: number; onChange: (value
 const ROTATABLE = new Set(["text", "stamp", "image", "signature_visual", "shape", "ink"]);
 const FONT_VARIANTS: Record<string, [string, string, string, string]> = { helv: ["helv", "hebo", "heit", "hebi"], times: ["tiro", "tibo", "tiit", "tibi"], courier: ["cour", "cobo", "coit", "cobi"] };
 
-export function ObjectProperties({ object, onChange, onDelete, onRevert, onReplaceImage, labels: c }: {
-  object: PdfEditorObject; onChange: (changes: Partial<PdfEditorObject>, field: string) => void; onDelete: () => void; onRevert: () => void; onReplaceImage: () => void; labels: EditorLabels;
+export function ObjectProperties({ object, onChange, onDelete, onRevert, onReplaceImage, onRestoreProportions, labels: c }: {
+  object: PdfEditorObject; onChange: (changes: Partial<PdfEditorObject>, field: string) => void; onDelete: () => void; onRevert: () => void; onReplaceImage: () => void; onRestoreProportions: () => void; labels: EditorLabels;
 }) {
   const updateBounds = (key: keyof PdfBounds, value: number) => onChange({ bounds: { ...object.bounds, [key]: value } }, key);
+  const [linked, setLinked] = useState(true);
+  // The proportion is the one before typing: on the way to "120" the width is 1 for a moment.
+  const sizeBefore = useRef(object.bounds);
+  const rememberSize = () => { sizeBefore.current = object.bounds; };
+  const updateSize = (key: "width" | "height", value: number) => {
+    const { width, height } = sizeBefore.current;
+    const other = linked ? { [key === "width" ? "height" : "width"]: Math.max(0.5, key === "width" ? value * height / width : value * width / height) } : {};
+    onChange(boundsChanges(object, { ...object.bounds, [key]: value, ...other }), `size-${key}`);
+  };
   const updateStyle = (changes: Partial<PdfEditorObject["style"]>) => onChange({ style: { ...object.style, ...changes } }, Object.keys(changes).join());
   const updatePayload = (changes: Record<string, unknown>) => onChange({ payload: { ...object.payload, ...changes } }, Object.keys(changes).join());
   const { type } = object;
@@ -90,10 +100,14 @@ export function ObjectProperties({ object, onChange, onDelete, onRevert, onRepla
     {!deleted && <div className="property-grid">
       <label>X<NumberInput value={object.bounds.x} onChange={(value) => updateBounds("x", value)} /></label>
       <label>Y<NumberInput value={object.bounds.y} onChange={(value) => updateBounds("y", value)} /></label>
-      <label>{c.width}<NumberInput min={1} value={object.bounds.width} onChange={(value) => updateBounds("width", value)} /></label>
-      <label>{c.height}<NumberInput min={1} value={object.bounds.height} onChange={(value) => updateBounds("height", value)} /></label>
+      <label>{c.width}<NumberInput min={1} value={object.bounds.width} onFocus={rememberSize} onChange={(value) => updateSize("width", value)} /></label>
+      <label>{c.height}<NumberInput min={1} value={object.bounds.height} onFocus={rememberSize} onChange={(value) => updateSize("height", value)} /></label>
       {ROTATABLE.has(type) && <label>{c.rotation}<NumberInput value={object.rotation} onChange={(value) => onChange({ rotation: ((value % 360) + 360) % 360 }, "rotation")} /></label>}
       <label>{c.layer}<NumberInput min={0} value={object.z_index} onChange={(value) => onChange({ z_index: Math.round(value) }, "z_index")} /></label>
+    </div>}
+    {!deleted && <div className="property-actions">
+      <button className="secondary-button compact size-link" aria-pressed={linked} onClick={() => { rememberSize(); setLinked(!linked); }}>{linked ? <Link2 size={15} /> : <Link2Off size={15} />}{c.linkSize}</button>
+      {["image", "signature_visual", "edit_image", "ink"].includes(type) && <button className="secondary-button compact" onClick={onRestoreProportions}><Ratio size={15} />{c.restoreProportions}</button>}
     </div>}
     {isOriginal && <button className="secondary-button compact" onClick={onRevert}><RotateCcw size={15} />{c.revert}</button>}
     {type !== "edit_image" && !(type === "form_field" && object.payload.existing) && <button className="danger-property" onClick={onDelete}><Trash2 size={15} />{type === "edit_text" ? c.deleteText : c.delete}</button>}
