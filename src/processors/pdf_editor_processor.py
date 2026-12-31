@@ -923,6 +923,7 @@ class PDFEditorProcessor:
             page, _page_rect(page, item), self._required_asset(payload.get("path"), "la imagen"), angle=float(item.get("rotation") or 0),
             fit=str(payload.get("fit") or ("fit" if payload.get("keep_proportion", True) else "stretch")),
             opacity=min(1.0, max(0.0, float((item.get("style") or {}).get("opacity", 1)))), upright=bool(payload.get("upright", True)),
+            crop=payload.get("crop"), flip_x=bool(payload.get("flip_x")), flip_y=bool(payload.get("flip_y")),
         )
 
     def _apply_object(self, page: fitz.Page, item: dict[str, Any], font_source: fitz.Document | None = None, allow_font_fallback: bool = False,

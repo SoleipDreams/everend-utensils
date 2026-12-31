@@ -1309,14 +1309,33 @@ class ImageEditor:
 
     # -------- new images
 
-    def insert(self, page: fitz.Page, rect: fitz.Rect, path: Any, *, angle: float = 0, fit: str = "fit", opacity: float = 1, upright: bool = True) -> None:
-        """Draw an image file over the page, upright as the reader sees the page."""
-        asset = self._asset(path)
+    def insert(self, page: fitz.Page, rect: fitz.Rect, path: Any, *, angle: float = 0, fit: str = "fit", opacity: float = 1, upright: bool = True,
+               crop: Any = None, flip_x: bool = False, flip_y: bool = False) -> None:
+        """Draw an image file over the page, upright as the reader sees the page.
+
+        ``crop``, ``flip_x`` and ``flip_y`` mean the same as when an image of the page is replaced: the sides
+        of the crop are the ones seen on the page once the image is flipped and turned.
+        """
+        sides = _read_crop(crop)
+        cut = bool(sides) or fit == "fill"
+        # A cut image gets a copy of its own, so that the complete one can be taken out afterwards.
+        asset = _load_asset(self.document, Path(str(path))) if cut else self._asset(path)
         frame = _upright(_rect_matrix(rect), page.rotation) if upright else _rect_matrix(rect)
+        if flip_x or flip_y:
+            frame = _multiply(frame, _around(rect, fitz.Matrix(-1 if flip_x else 1, 0, 0, -1 if flip_y else 1, 0, 0)))
         if angle % 360:
             frame = _multiply(frame, _around(rect, _turn(angle)))
         xref, matrix = self._place(asset, frame, fit)
         document = self.document
+        leftovers = {asset.xref, xref} if cut else set()
+        if sides:
+            xref, matrix = self._crop(xref, matrix, matrix, sides)
+        for leftover in leftovers - {xref}:
+            kind, mask = document.xref_get_key(leftover, "SMask")
+            for number in [leftover] + ([int(mask.split()[0])] if kind == "xref" else []):
+                # Files saved without optimizing keep even the objects that nothing uses.
+                document.update_stream(number, b"", compress=0)
+                document.update_object(number, "<<>>")
         if document.xref_get_key(page.xref, "Resources") != ("xref", f"{self._private.get(page.xref, 0)} 0 R"):
             owner, location = _Document(document).object_resources(page.xref) or (page.xref, "Resources")
             self._private[page.xref] = self._copy_resources(owner, location)

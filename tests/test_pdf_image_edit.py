@@ -534,6 +534,62 @@ class ImageEditTests(unittest.TestCase):
         self.assertEqual([[round(value) for value in info["bbox"]] for info in document[0].get_image_info()], [[100, 200, 220, 260], [50, -10, 110, 110]])
         self.assertEqual(len(self.stored(document)), 1)
 
+    def new_image(self, path: Path, rect, rotation: float = 0, opacity: float = 1, **payload) -> dict:
+        """A new image as the interface sends it."""
+        return {"id": "new", "page_id": "source-0", "type": "image", "bounds": _bounds(rect), "rotation": rotation, "z_index": 2,
+                "style": {"opacity": opacity}, "payload": {"path": str(path), "fit": "fit", "keep_proportion": True, **payload}}
+
+    def test_new_images_are_flipped_and_cropped_like_the_ones_of_the_page(self):
+        path = self.root / "new.png"
+        path.write_bytes(_encoded(_picture()))
+        box = (50, 140, 170, 200)
+        for page_rotation in (0, 90):
+            self.document = pymupdf.open()
+            self.source = self.root / f"both-{page_rotation}.pdf"
+            page = self.page("q 120 0 0 60 50 200 cm /A Do Q", {"A": self.image(Image.new("RGB", (120, 60), "lime"))})
+            page.set_rotation(page_rotation)
+            block, = self.save()["pages"][0]["image_blocks"]
+            for rotation in (0, 90, 180, 270, 30):
+                for flips in ({}, {"flip_x": True}, {"flip_y": True}, {"flip_x": True, "flip_y": True}):
+                    for fit in ("fit", "fill"):
+                        with self.subTest(page=page_rotation, rotation=rotation, fit=fit, **flips):
+                            changes = {**flips, "fit": fit, "crop": {"left": 0.25, "top": 0.5, "right": 0, "bottom": 0.1}}
+                            replaced = self.render(self.export(self.change(block, action="replace", path=str(path), rotation=rotation, **changes)))
+                            added = self.render(self.export(self.change(block, action="delete"), self.new_image(path, box, rotation, **changes)))
+                            self.assert_same(replaced, added)
+
+    def test_a_cropped_flipped_and_turned_new_image_shows_the_right_pixels(self):
+        self.page("")
+        self.save()
+        path = self.root / "new.png"
+        path.write_bytes(_encoded(_picture()))
+        # Flipped, the red corner is at the top right. A quarter turn takes it to the bottom right.
+        whole = self.render(self.export(self.new_image(path, (50, 140, 170, 200), 90, flip_x=True)))
+        self.assertEqual([whole.getpixel(point) for point in ((90, 120), (130, 120), (90, 220), (130, 220))], [YELLOW, BLUE, BLUE, RED])
+        document = self.export(self.new_image(path, (50, 140, 170, 200), 90, flip_x=True, crop={"left": 0, "top": 0.5, "right": 0, "bottom": 0}))
+        half = self.render(document)
+        self.assertEqual((half.getpixel((90, 120)), half.getpixel((130, 120))), (WHITE, WHITE))
+        self.assertEqual((half.getpixel((90, 220)), half.getpixel((130, 220))), (BLUE, RED))
+
+    def test_cropping_a_new_image_removes_the_hidden_part_from_the_file(self):
+        self.page("")
+        self.save()
+        for name, picture in (("plain", _picture()), ("clear", _picture().convert("RGBA"))):
+            if name == "clear":
+                picture.putalpha(Image.linear_gradient("L").resize(picture.size))
+            path = self.root / f"{name}.png"
+            path.write_bytes(_encoded(picture))
+            for optimize in (True, False):
+                for changes in ({"crop": {"left": 0.5}}, {"crop": {"left": 0.5}, "fit": "fill"}):
+                    with self.subTest(name, optimize=optimize, **changes):
+                        document = self.export(self.new_image(path, (50, 140, 170, 200), **changes), optimize=optimize)
+                        self.assertEqual({document.xref_get_key(xref, "Width")[1] for xref in self.stored(document)}, {"60"})
+                        self.assertEqual(len(self.stored(document)), 1 if name == "plain" else 2)
+                        self.assertNotIn(RED, self.colors(document))
+            both = self.export(self.new_image(path, (50, 140, 170, 200), crop={"left": 0.5}), {**self.new_image(path, (50, 240, 170, 300)), "id": "whole"})
+            self.assertEqual({both.xref_get_key(xref, "Width")[1] for xref in self.stored(both)}, {"60", "120"}, "the other use of the file stays complete")
+            self.assertIn(RED, self.colors(both))
+
     # -------- agents
 
     def test_an_image_is_not_moved_when_the_page_code_is_ambiguous(self):
