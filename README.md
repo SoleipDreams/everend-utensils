@@ -26,12 +26,11 @@ La aplicación procesa los archivos localmente. La transcripción descarga el mo
 
 ## Descargar para Windows
 
-Descarga la versión portable para Windows x64 desde el [Release 0.1.0-alpha.1](https://github.com/SoleipDreams/everend-utensils/releases/tag/v0.1.0-alpha.1):
+Descarga el [instalador de la versión 0.1.0-alpha.2](https://github.com/SoleipDreams/everend-utensils/releases/download/v0.1.0-alpha.2/Everend-Utensils-0.1.0-alpha.2-windows-x64-setup.exe) para Windows x64 (260 MB). Incluye todas las herramientas, FFmpeg y la transcripción; no hace falta instalar Python.
 
-- **Ligera** (76.71 MB): funciones PDF e imagen y descarga de videos. FFmpeg se puede añadir con el ZIP opcional del release.
-- **Completa** (364.03 MB): añade transcripción Whisper, FFmpeg y conversión de PDF a Word.
+Es una versión de prueba y el instalador todavía no está firmado digitalmente, así que Windows puede mostrar un aviso antes de abrirlo. Las [notas de la versión](https://github.com/SoleipDreams/everend-utensils/releases/tag/v0.1.0-alpha.2) incluyen la suma SHA-256 para comprobar la descarga. Windows puede requerir Microsoft Edge WebView2 Runtime.
 
-Extrae el ZIP y ejecuta `Everend Utensils.exe`. Windows puede requerir Microsoft Edge WebView2 Runtime.
+Las versiones portables anteriores siguen en la [alpha.1](https://github.com/SoleipDreams/everend-utensils/releases/tag/v0.1.0-alpha.1).
 
 ## Inicio rápido
 

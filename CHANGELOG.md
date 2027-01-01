@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.2] - 2027-01-01
+
 ### Varios archivos
 
 - Las operaciones de un archivo aceptan ahora varios archivos o carpetas. Cada archivo se procesa por separado: si uno falla, los demás continúan y se puede reintentar solo el fallido.
