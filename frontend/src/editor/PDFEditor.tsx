@@ -40,6 +40,7 @@ import { currentBookmarks } from "./bookmarks";
 import { layoutPages, pageAt, type PageLayout } from "./pageLayout";
 import { loadImportedPdf, releaseSources } from "./sources";
 import { copyFor } from "./labels";
+import { RecoveredNotice, type Recovered } from "./RecoveredNotice";
 import { localDraftKey, refreshDraftInspection, saveLocalPdfDraft } from "./drafts";
 import { boundsFromPoints, displaySize, intersects, sameBounds, screenToPageDelta, screenToPagePoint, unionBounds, type Point } from "./geometry";
 import { applyMutation, createObject, historyReducer, type EditorMutation } from "./store";
@@ -167,6 +168,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
   const [exportedUnprotected, setExportedUnprotected] = useState(false);
   const [postActions, setPostActions] = useState<DocumentEditManifestV1["export_options"]["post_actions"]>([]);
   const [savedSnapshot, setSavedSnapshot] = useState("");
+  const [recovered, setRecovered] = useState<Recovered | null>(null);
   const [draftBounds, setDraftBounds] = useState<Record<string, PdfBounds>>({});
   const [draftPoints, setDraftPoints] = useState<Point[]>([]);
   const [drawPageId, setDrawPageId] = useState("");
@@ -270,6 +272,21 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
     if (change !== mutation) { pendingRef.current = null; setPendingEdit(null); }
     if (change) dispatch({ type: "mutate", mutation: change, coalesce });
   };
+  /** Go from the recovered changes to the PDF as it is in the file, or back. The saved changes are not deleted. */
+  function switchRecovered() {
+    if (!recovered || !original) return;
+    const shown = recovered.away ? recovered.document : original;
+    pendingRef.current = null;
+    setPendingEdit(null);
+    setEditingTextId(null);
+    setSelectedIds([]);
+    setSkippedMatches(new Set());
+    dispatch({ type: "reset", document: shown });
+    setActivePageId(shown.pages[0]?.id || "");
+    setSelectedPageIds(shown.pages[0] ? [shown.pages[0].id] : []);
+    setSavedSnapshot(JSON.stringify(shown));
+    setRecovered({ ...recovered, away: !recovered.away });
+  }
   const travel = (type: "undo" | "redo") => { setPendingEdit(null); setSkippedMatches(new Set()); dispatch({ type }); };
   const images = useImageTools({
     document, activePage, selected: selectedObject, zoom, labels: c, busy: !inspection || exportOpen || signatureOpen,
@@ -302,12 +319,14 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
         const details = response.document as unknown as PdfInspection;
         const initial = initialDocument(details);
         let restored = initial;
+        let savedAt = "";
         try {
           const draft = window.localStorage.getItem(localDraftKey(details.path, details.fingerprint));
           if (draft) {
-            const parsed = JSON.parse(draft) as { document?: PdfEditorDocument };
+            const parsed = JSON.parse(draft) as { document?: PdfEditorDocument; saved_at?: unknown };
             if (parsed.document && Array.isArray(parsed.document.pages) && Array.isArray(parsed.document.objects)) {
               restored = refreshDraftInspection(parsed.document, initial, details.path);
+              savedAt = String(parsed.saved_at ?? "");
             }
           }
         } catch { /* Ignore unavailable or invalid local drafts. */ }
@@ -317,6 +336,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
         setActivePageId(restored.pages[0]?.id || "");
         setSelectedPageIds(restored.pages[0] ? [restored.pages[0].id] : []);
         setSavedSnapshot(JSON.stringify(restored));
+        setRecovered(JSON.stringify(restored) === JSON.stringify(initial) ? null : { document: restored, savedAt, away: false });
         setPasswordNeeded(false);
       } catch (reason) {
         if (!disposed) setError(reason instanceof Error ? reason.message : c.wrongPassword);
@@ -411,6 +431,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
         // Only what was exported counts as saved; the user may have kept editing meanwhile.
         if (running.document) {
           setSavedSnapshot(JSON.stringify(running.document));
+          setRecovered(null);
           try { saveLocalPdfDraft(running.inspection.path, running.inspection.fingerprint, running.document); }
           catch { /* A successful PDF export remains successful if local storage is full. */ }
         }
@@ -495,6 +516,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
   function saveLocalProgress() {
     if (!inspection) return;
     try {
+      setRecovered(null);
       saveLocalPdfDraft(inspection.path, inspection.fingerprint, history.present);
       setSavedSnapshot(JSON.stringify(history.present));
       setError(null);
@@ -1183,6 +1205,7 @@ export default function PDFEditor({ path, language, onClose, onRecognizeText }: 
         <div className="editor-save-actions"><button className="secondary-button compact" onClick={saveLocalProgress} title="Ctrl+S"><Save size={17} />{isDirty ? c.saveProgress : c.progressSaved}</button><button className="primary-button compact" onClick={() => { finishEditing(); setPendingEdit(null); setExportOpen(true); }}><FileOutput size={17} />{c.saveAs}</button></div>
       </div>
     </header>
+    {recovered && !history.past.length && <RecoveredNotice recovered={recovered} language={language} labels={c} onContinue={() => setRecovered(null)} onSwitch={switchRecovered} />}
     {(hasExistingSignatures || inspection.has_xfa) && <div className="editor-warning"><span>{hasExistingSignatures ? c.signedWarning : c.xfaWarning}</span>{hasExistingSignatures && <button className="secondary-button compact" onClick={openSignatures}><FileSignature size={15} />{c.signView}</button>}</div>}
     {error && !exportOpen && <div className="editor-error-banner" role="alert"><span>{error}</span><button aria-label={c.close} onClick={() => setError(null)}>×</button></div>}
     {outputPath && <div className="editor-result-bar" role="status"><CheckCircle2 size={17} /><span title={outputPath}><strong>{c.exported}:</strong> {fileName(outputPath)}{exportedUnprotected && ` · ${c.exportedUnprotected}`}{weakCertificate && ` · ${signatureCopy(language).keyUsage}`}</span><button className="secondary-button compact" onClick={() => void openFile(outputPath).catch((reason) => setError(String(reason)))}><FileOutput size={15} />{c.openFile}</button><button className="secondary-button compact" onClick={() => void openPath(outputPath).catch((reason) => setError(String(reason)))}><FolderOpen size={15} />{c.openFolder}</button><button className="icon-button" aria-label={c.close} title={c.close} onClick={() => setOutputPath(null)}><X size={16} /></button></div>}

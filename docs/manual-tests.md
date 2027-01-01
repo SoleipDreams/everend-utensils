@@ -23,7 +23,7 @@ salió, y haz una captura. No adjuntes documentos con datos personales a un info
 - [ ] **Imágenes:** reemplaza una con doble clic, otra arrastrando un archivo y otra pegando. Recorta, gira y voltea.
 - [ ] **PDF firmado:** edítalo y prueba las opciones de quitar la firma y volver a firmar.
 - [ ] **Documento grande:** abre uno de más de 200 páginas. Anota cuánto tarda en abrir, desplazarse y exportar.
-- [ ] **Recuperar:** guarda el progreso, cierra la aplicación, ábrela y continúa. Prueba también Deshacer varias veces.
+- [ ] **Recuperar:** guarda el progreso, cierra la aplicación, ábrela y abre el mismo PDF. Debe avisar de los cambios recuperados y dejarte continuar o empezar desde el original. Prueba también Deshacer varias veces.
 
 ## 3. Herramientas del día a día
 

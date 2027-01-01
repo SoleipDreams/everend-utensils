@@ -35,6 +35,7 @@
 
 ### Editor PDF
 
+- Al abrir un PDF con cambios guardados, un aviso dice de cuándo son y permite continuar o empezar desde el original, sin perderlos.
 - La censura elimina el texto, los píxeles, los vectores, las anotaciones y los valores de formulario que cubre.
 - Buscar y reemplazar en todo el documento, creación de objetos arrastrando, edición de las imágenes del PDF, recorte, encabezado, pie, numeración, marca de agua y metadatos.
 - Marcadores: crear, renombrar, ordenar y anidar. Las anotaciones que ya tiene el PDF se pueden editar o eliminar.

@@ -165,6 +165,9 @@ html[data-theme="dark"][data-visual-style="mono"] .pdf-editor-shell {
 
 .editor-warning, .editor-error-banner { padding: 7px 18px; font-size: 13px; }
 .editor-warning { color: var(--warning-text); background: var(--warning-surface); border-bottom: 1px solid var(--warning-border); }
+.editor-recovered { display: flex; align-items: center; gap: 10px; padding: 7px 18px; color: var(--ink); background: var(--surface); border-bottom: 1px solid var(--border); font-size: 13px; }
+.editor-recovered > span { flex: 1; }
+.editor-recovered button { white-space: nowrap; }
 .editor-error-banner { display: flex; justify-content: space-between; color: var(--danger-text); background: var(--danger-surface); }
 .editor-error-banner button { border: 0; color: inherit; background: transparent; font-size: 20px; }
 
