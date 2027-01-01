@@ -12,6 +12,7 @@ output/sidecar-build/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.playwright-cli/
 
 # Virtual environments
 .venv/

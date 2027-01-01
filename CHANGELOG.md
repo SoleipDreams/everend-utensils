@@ -24,6 +24,10 @@
 - **Escanear con el celular:** convierte fotos de documentos en un PDF recto, recortado, sin sombras y con texto buscable.
 - **Firmar PDF:** firma varios archivos con un archivo de certificado, un certificado de Windows, un DNIe o un token. Windows pide el PIN; la aplicación no lo recibe. El sello de tiempo es opcional y está desactivado.
 
+### Imágenes
+
+- **Mejorar imagen con IA:** las ampliaciones ×2 y ×3 ya no salen con partes descolocadas.
+
 ### Aplicación instalada
 
 - Los archivos y carpetas con tildes, «ñ» u otros alfabetos en su nombre se abren correctamente.

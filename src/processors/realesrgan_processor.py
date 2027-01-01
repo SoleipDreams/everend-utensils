@@ -28,6 +28,7 @@ class RealESRGANProcessor:
 
     RUNTIME_VERSION = "v0.2.5.0"
     MODEL_NAME = "realesrgan-x4plus"
+    MODEL_SCALE = 4  # El único que admite el modelo: con otro, el ejecutable descoloca las teselas.
     RUNTIME_URLS = {
         "Windows": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip",
         "Linux": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip",
@@ -85,7 +86,7 @@ class RealESRGANProcessor:
             "-n",
             cls.MODEL_NAME,
             "-s",
-            str(scale),
+            str(cls.MODEL_SCALE),
             "-t",
             str(tile_size),
             "-f",
@@ -125,9 +126,24 @@ class RealESRGANProcessor:
             raise RuntimeError(f"Real-ESRGAN no pudo procesar la imagen.{suffix}")
         if not destination.exists():
             raise RuntimeError("Real-ESRGAN terminó sin generar el archivo de salida.")
+        if scale != cls.MODEL_SCALE:
+            cls._reduce(source, destination, scale)
 
         cls._report(progress_callback, 100)
         return destination
+
+    @staticmethod
+    def _reduce(source: Path, destination: Path, scale: int) -> None:
+        """Lleva el resultado ×4 a la escala pedida."""
+        from PIL import Image
+        from PIL.PngImagePlugin import PngImageFile
+
+        with Image.open(source) as original:
+            size = (original.width * scale, original.height * scale)
+        # Sin ``Image.open``: su límite de tamaño rechazaría la ampliación ×4 de una foto normal.
+        with PngImageFile(destination) as enlarged:
+            reduced = enlarged.resize(size, Image.Resampling.LANCZOS)
+        reduced.save(destination, "PNG")
 
     @classmethod
     def model_path(cls) -> Path:

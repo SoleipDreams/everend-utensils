@@ -91,7 +91,7 @@ python -m unittest discover -s tests -v
 
 El entorno virtual local debe vivir en `.venv/` y los resultados generados en `output/`; ambos están excluidos de Git. En Windows también puedes usar `dev_everend_utensils.bat` para lanzar la aplicación desde el entorno del proyecto.
 
-Consulta [CONTRIBUTING.md](CONTRIBUTING.md), [docs/architecture.md](docs/architecture.md) y [docs/roadmap.md](docs/roadmap.md) antes de añadir una utilidad.
+Consulta [CONTRIBUTING.md](CONTRIBUTING.md), [docs/architecture.md](docs/architecture.md) y [docs/roadmap.md](docs/roadmap.md) antes de añadir una utilidad. Lo que hay que comprobar a mano está en [docs/manual-tests.md](docs/manual-tests.md).
 
 Para usar Everend desde una IA, un cliente MCP o la terminal, consulta [docs/mcp.md](docs/mcp.md).
 
